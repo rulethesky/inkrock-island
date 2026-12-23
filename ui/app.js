@@ -2201,40 +2201,46 @@ function ensureLyric(a) {
 const SPEC_BANDS = 16;
 const specTarget = new Float32Array(SPEC_BANDS);
 const specCur = new Float32Array(SPEC_BANDS);
+const specPeak = new Float32Array(SPEC_BANDS);
 let specLiveAt = 0, specHasLive = false;
 let specActive = false, specPlaying = false;
-let specRaf = 0, specSize = "", specAccent = "", specAccentAt = 0;
+let specRaf = 0, specSize = "";
 
-function specAccentGet() {
-  const now = performance.now();
-  if (!specAccent || now - specAccentAt > 1500) {
-    specAccentAt = now;
-    const cs = getComputedStyle(document.documentElement);
-    specAccent = (cs.getPropertyValue("--accent") || "").trim() || "#f7b955";
-  }
-  return specAccent;
-}
-function cssColorA(c, a) {
-  c = String(c || "").trim();
-  let r = 247, g = 185, b = 85;
-  if (/^#[0-9a-f]{3}$/i.test(c)) {
-    r = parseInt(c[1] + c[1], 16); g = parseInt(c[2] + c[2], 16); b = parseInt(c[3] + c[3], 16);
-  } else if (/^#[0-9a-f]{6}$/i.test(c)) {
-    r = parseInt(c.slice(1, 3), 16); g = parseInt(c.slice(3, 5), 16); b = parseInt(c.slice(5, 7), 16);
-  } else {
-    const m = c.match(/rgba?\(([^)]+)\)/);
-    if (m) {
-      const p = m[1].split(",").map(Number);
-      if (p.length >= 3 && p.every((x) => !isNaN(x))) { r = p[0]; g = p[1]; b = p[2]; }
-    }
-  }
+// 声浪渐变：中轴低频电光紫 → 中频天青蓝 → 两端高频薄荷青（对称，避开土黄单色）
+const SPEC_STOPS = [
+  [0, [139, 92, 246]],
+  [0.5, [56, 189, 248]],
+  [1, [45, 212, 191]],
+];
+function specColor(u, a) {
+  const t = Math.max(0, Math.min(1, u));
+  let i = 0;
+  while (i < SPEC_STOPS.length - 2 && t > SPEC_STOPS[i + 1][0]) i++;
+  const s0 = SPEC_STOPS[i], s1 = SPEC_STOPS[i + 1];
+  const f = (t - s0[0]) / (s1[0] - s0[0] || 1);
+  const r = Math.round(s0[1][0] + (s1[1][0] - s0[1][0]) * f);
+  const g = Math.round(s0[1][1] + (s1[1][1] - s0[1][1]) * f);
+  const b = Math.round(s0[1][2] + (s1[1][2] - s0[1][2]) * f);
   return `rgba(${r},${g},${b},${a})`;
+}
+function specBarPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
 }
 
 listenRaw("audio://spec", (ev) => {
   const b = ev && ev.payload && ev.payload.b;
   if (!Array.isArray(b) || !b.length) return;
-  specLiveAt = performance.now();
+  // Rust 侧即使没有新采样（采集不可用/静音）也会持续 emit 全 0 频带；
+  // 全 0 不能算「实时采集有效」，否则会一直压着伪谱兜底 → 声浪压平不动。
+  // 仅当存在非零能量时刷新 specLiveAt，连续 1.5s 全 0 自动回退伪谱。
+  if (b.some((v) => +v > 0.006)) specLiveAt = performance.now();
   specHasLive = true;
   for (let k = 0; k < SPEC_BANDS; k++) {
     const v = +b[k] || 0;
@@ -2250,17 +2256,23 @@ function audioSpecState(active, playing) {
   if (specActive) specKick();
   else for (let k = 0; k < SPEC_BANDS; k++) specTarget[k] = 0;
 }
+/* 胶囊五柱：与音频视图共用同一份实时频谱；暂停时清空行内高度，回到 CSS 静置波形 */
+const CAP_WAVE_BANDS = [1, 4, 7, 10, 13];
+function renderCapWave() {
+  const els = document.querySelectorAll("#capAudio .wave i");
+  const playing = specActive && specPlaying;
+  for (let i = 0; i < els.length; i++) {
+    if (!playing) { els[i].style.height = ""; continue; }
+    const v = specCur[CAP_WAVE_BANDS[i]] || 0;
+    els[i].style.height = (2 + Math.round(Math.min(1, v * 1.45) * 11)) + "px";
+  }
+}
 function specKick() {
   if (specRaf) return;
-  const box = $("auSpec");
-  if (!box || !island.classList.contains("expanded") || !$("v-audio").classList.contains("active")) return;
   specRaf = requestAnimationFrame(specFrame);
 }
 function specFrame(now) {
   specRaf = 0;
-  const box = $("auSpec"), cv = $("auSpecCv");
-  if (!box || !cv) return;
-  if (!island.classList.contains("expanded") || !$("v-audio").classList.contains("active")) return;
   if (specActive && specPlaying) {
     const live = specHasLive && (performance.now() - specLiveAt) < 1500;
     if (!live) {
@@ -2278,8 +2290,16 @@ function specFrame(now) {
   } else if (specTarget.some((v) => v > 0)) {
     for (let k = 0; k < SPEC_BANDS; k++) specTarget[k] = 0;
   }
-  drawSpec(cv);
-  specRaf = requestAnimationFrame(specFrame);
+  for (let k = 0; k < SPEC_BANDS; k++) {
+    const t = specTarget[k], v = specCur[k];
+    specCur[k] = v + (t - v) * (t > v ? 0.50 : 0.18);
+    if (specCur[k] < 0.004) specCur[k] = 0;
+    specPeak[k] = Math.max(specCur[k], specPeak[k] - 0.008);
+  }
+  renderCapWave();
+  const cv = $("auSpecCv");
+  if (cv && island.classList.contains("expanded") && $("v-audio").classList.contains("active")) drawSpec(cv);
+  if ((specActive && specPlaying) || specCur.some((v) => v > 0.004)) specRaf = requestAnimationFrame(specFrame);
 }
 function drawSpec(cv) {
   const box = cv.parentElement;
@@ -2296,66 +2316,45 @@ function drawSpec(cv) {
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const n = SPEC_BANDS;
-  for (let k = 0; k < n; k++) {
-    const t = specTarget[k], v = specCur[k];
-    specCur[k] = v + (t - v) * (t > v ? 0.50 : 0.18);
-    if (specCur[k] < 0.004) specCur[k] = 0;
-  }
-  const ac = specAccentGet();
-  const cy = h / 2, maxAmp = h / 2 - 3;
-  // 连续声波带：中轴低频向两侧高频镜像衰减，采样点余弦平滑，形成一条流动的「声波绸带」
-  const M = 84;
-  const amp = new Float32Array(M);
-  for (let i = 0; i < M; i++) {
-    const x = i / (M - 1);
-    const b = Math.abs(2 * x - 1) * (n - 1); // 0=中轴（低频）→ n-1=两端（高频）
-    const i0 = Math.floor(b), f = b - i0;
-    const v0 = specCur[i0] || 0, v1 = specCur[Math.min(n - 1, i0 + 1)] || 0;
+  const cy = h * 0.68, maxAmp = cy - 3;
+  const N = Math.max(24, Math.min(48, Math.floor(w / 11)));
+  const step = w / N, bw = Math.max(3, step * 0.62);
+  for (let i = 0; i < N; i++) {
+    const u = (i + 0.5) / N, edge = Math.abs(2 * u - 1);
+    const b = edge * (SPEC_BANDS - 1), i0 = Math.floor(b), f = b - i0;
     const sm = f * f * (3 - 2 * f);
-    const v = v0 + (v1 - v0) * sm;
-    amp[i] = Math.max(1.6, (0.10 + 0.90 * v) * maxAmp);
-  }
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, cssColorA(ac, 0.06));
-  grad.addColorStop(0.5, cssColorA(ac, 0.78));
-  grad.addColorStop(1, cssColorA(ac, 0.06));
-  const trace = (sign, off) => {
+    const v = (specCur[i0] || 0) + ((specCur[Math.min(SPEC_BANDS - 1, i0 + 1)] || 0) - (specCur[i0] || 0)) * sm;
+    const pv = (specPeak[i0] || 0) + ((specPeak[Math.min(SPEC_BANDS - 1, i0 + 1)] || 0) - (specPeak[i0] || 0)) * sm;
+    const x = i * step + (step - bw) / 2;
+    const bh = Math.max(2, (0.07 + 0.93 * Math.min(1, v * 1.35)) * maxAmp);
+    // 主柱：底暗顶亮的对称渐变（紫→蓝→青）
+    const g = ctx.createLinearGradient(0, cy, 0, cy - bh);
+    g.addColorStop(0, specColor(edge, 0.36));
+    g.addColorStop(0.55, specColor(edge, 0.82));
+    g.addColorStop(1, specColor(edge, 1));
+    ctx.fillStyle = g;
+    specBarPath(ctx, x, cy - bh, bw, bh, bw / 2);
+    ctx.fill();
+    // 下方半透明倒影
+    const rh = bh * 0.42;
+    const rg = ctx.createLinearGradient(0, cy + 1, 0, cy + 1 + rh);
+    rg.addColorStop(0, specColor(edge, 0.28));
+    rg.addColorStop(1, specColor(edge, 0));
+    ctx.fillStyle = rg;
+    specBarPath(ctx, x, cy + 1, bw, rh, bw / 2);
+    ctx.fill();
+    // 峰值保持点：缓慢回落
+    const ph = Math.max(2, (0.07 + 0.93 * Math.min(1, pv * 1.35)) * maxAmp);
+    ctx.fillStyle = specColor(edge, 0.95);
     ctx.beginPath();
-    for (let i = 0; i < M; i++) {
-      const x = (i / (M - 1)) * (w - 4) + 2;
-      const y = cy + sign * (amp[i] + (off || 0));
-      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-    }
-  };
-  // 填充带（上下对称镜像）
-  ctx.beginPath();
-  for (let i = 0; i < M; i++) {
-    const x = (i / (M - 1)) * (w - 4) + 2;
-    const y = cy - amp[i];
-    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    ctx.arc(x + bw / 2, Math.max(3, cy - ph - 2.5), 1.6, 0, Math.PI * 2);
+    ctx.fill();
   }
-  for (let i = M - 1; i >= 0; i--) {
-    const x = (i / (M - 1)) * (w - 4) + 2;
-    ctx.lineTo(x, cy + amp[i]);
-  }
-  ctx.closePath();
-  ctx.fillStyle = grad;
-  ctx.fill();
-  // 上沿高光 + 柔光，令绸带在深色底上有玻璃感
-  trace(-1, 0);
-  ctx.strokeStyle = cssColorA(ac, 0.95);
-  ctx.lineWidth = 1.5;
-  ctx.shadowColor = cssColorA(ac, 0.55);
-  ctx.shadowBlur = 8;
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  // 中轴基线
-  ctx.strokeStyle = cssColorA(ac, 0.16);
+  ctx.strokeStyle = "rgba(255,255,255,0.08)";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(2, cy);
-  ctx.lineTo(w - 2, cy);
+  ctx.moveTo(2, cy + 0.5);
+  ctx.lineTo(w - 2, cy + 0.5);
   ctx.stroke();
 }
 

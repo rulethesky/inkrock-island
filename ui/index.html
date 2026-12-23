@@ -7,7 +7,7 @@
   <!-- 资源带版本号：WebView2 会缓存 custom protocol 响应（无版本键的
        style.css 真机上长期返回旧版——红色横线/白色横线/变宽动画全是缓存
        旧 CSS 所致）。每次 UI 改动必须 bump vNN 强制重取 -->
-  <link rel="stylesheet" href="style.css?v=208" />
+  <link rel="stylesheet" href="style.css?v=210" />
 </head>
 <body>
   <div id="island" class="collapsed">
@@ -24,7 +24,7 @@
         <span class="cap-priv" id="capPriv" hidden></span>
         <span class="cap-item" id="capAudio" data-tip="正在播放">
           <span class="cap-cover" id="capCover"></span>
-          <span class="wave"><i></i><i></i><i></i><i></i></span>
+          <span class="wave"><i></i><i></i><i></i><i></i><i></i></span>
         </span>
         <!-- 空模式（未开启待机显示）右侧指示点：红点=有未读 / 橙点=隐私占用；开启任意待机内容后隐藏 -->
         <span class="cap-sig" id="capSig" hidden><i class="cap-sigdot red" id="sigUnread" hidden></i><i class="cap-sigdot amber" id="sigPriv" hidden></i></span>
@@ -499,6 +499,6 @@
     </div>
 
   </div>
-  <script src="app.js?v=201"></script>
+  <script src="app.js?v=210"></script>
 </body>
 </html>

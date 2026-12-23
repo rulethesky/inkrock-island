@@ -332,6 +332,8 @@ html, body {
    开启任一待机内容（时间/日期/天气/眼睛）后 capbare 移除 → 回到原布局（图标组带角点） */
 /* 空模式最小宽度：34px 高 × 76px 宽的短胶囊（100 太长，老曹定 76）；无指示时不缩成圆球，单个指示也左右分居两端 */
 #capsule.capbare { min-width: 76px; }
+/* 有指示时扩到 88px（空态仍 76px）：给左图标与右侧点/音浪留足间距，避免 iOS 两端布局挤在一起 */
+#capsule.capbare:has(#capDot:not([hidden]), #capPriv:not([hidden]), #capAudio.on) { min-width: 88px; }
 #capsule.capbare .cap-time { display: none; }
 #capsule.capbare .cap-unread .cap-ui::after,
 #capsule.capbare .cap-pv::after { display: none; } /* 角点不下挂在图标上，改由右侧独立点表达 */
@@ -445,23 +447,17 @@ html, body {
 #capAudio.on .cap-cover { display: inline-flex; }
 .cap-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-/* 音浪：时间右侧四根（播放中跳动 / 暂停静置半透明——与真实播放态同步） */
-.wave { display: flex; align-items: center; gap: 2.5px; height: 13px; opacity: .5; transition: opacity .35s; flex: none; }
-.wave i { width: 3px; border-radius: 2px; background: var(--ink-1); }
-/* 暂停：静止波形（各柱不同高度仍然像声波） */
+/* 音浪：胶囊右侧五根，由真实频谱（audio://spec）驱动；暂停时回落到静置波形 */
+.wave { display: flex; align-items: center; gap: 2px; height: 13px; opacity: .5; transition: opacity .35s; flex: none; }
+.wave i { width: 2.5px; border-radius: 2px; background: var(--ink-1); transition: height .09s linear; }
 .wave i:nth-child(1) { height: 4px; }
-.wave i:nth-child(2) { height: 9px; }
+.wave i:nth-child(2) { height: 8px; }
 .wave i:nth-child(3) { height: 12px; }
-.wave i:nth-child(4) { height: 6px; }
+.wave i:nth-child(4) { height: 8px; }
+.wave i:nth-child(5) { height: 4px; }
 #capAudio.playing .wave { opacity: 1; }
-#capAudio.playing .wave i { animation: wv .9s ease-in-out infinite; }
-#capAudio.playing .wave i:nth-child(1) { animation-delay: 0s; }
-#capAudio.playing .wave i:nth-child(2) { animation-delay: .15s; }
-#capAudio.playing .wave i:nth-child(3) { animation-delay: .3s; }
-#capAudio.playing .wave i:nth-child(4) { animation-delay: .45s; }
 #capAudio.on .wave { animation: wave-in .4s var(--spring); }
 @keyframes wave-in { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
-@keyframes wv { 0%, 100% { height: 4px; } 50% { height: 12px; } }
 
 /* ============ 面板（iOS 灵动岛式 morph）============
    【clip-path 生长动画·白色长条根治】旧实现用 scale(.30,.055) 缩放：
@@ -691,7 +687,7 @@ html, body {
 .au-ly-line.cur .ch:last-child.on { transform: translateY(-.5px); }
 /* 声浪（音频视图）：16 频带 → 平滑镜像声波带（连续渐变 + 上沿高光），真实频谱来自 WASAPI 回环；
    暂停/无会话时压平并降透明度，作为固定高度的视觉分隔（不改视图高度） */
-.au-spec { position: relative; height: 40px; margin-top: 12px; opacity: .96; transition: opacity .35s var(--ease); }
+.au-spec { position: relative; height: 56px; margin-top: 10px; opacity: .96; transition: opacity .35s var(--ease); }
 .au-spec.idle { opacity: .40; }
 .au-spec canvas { display: block; width: 100%; height: 100%; }
 .au-track { display: flex; align-items: center; gap: 10px; margin-top: 18px; font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
