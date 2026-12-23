@@ -49,11 +49,11 @@ git init -b main
 git add .
 git status --short                      # 再确认一次没有大文件/私密文件
 git commit -m "chore: initial public release v0.1.0"
-git remote add origin https://github.com/<你的用户名>/InkRock-Island.git
+git remote add origin https://github.com/rulethesky/inkrock-island.git
 git push -u origin main
 ```
 
-> 若 `git push` 提示输入密码：GitHub 已停用账号密码，密码处填 **Personal Access Token**（GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，勾选该仓库的 Contents 读写）。也可以改用 SSH：`git remote set-url origin git@github.com:<你的用户名>/InkRock-Island.git`。
+> 若 `git push` 提示输入密码：GitHub 已停用账号密码，密码处填 **Personal Access Token**（GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，勾选该仓库的 Contents 读写）。也可以改用 SSH：`git remote set-url origin git@github.com:rulethesky/inkrock-island.git`。
 
 ### 1.3 验证
 
@@ -61,7 +61,14 @@ git push -u origin main
 
 - 首页 README 正常显示（徽章、三张截图、目录结构）；
 - 仓库里没有 `target/`、`.temp/`、`dist/`、`screenshots/`（旧图）；
-- 代码文件共约 38 个（含 4 张 README 截图与发布文档）。
+- 代码文件共 41 个（含 4 张 README 截图与发布文档）。
+
+### 1.4 不用 Git、直接网页上传时
+
+点 **Add file → Upload files**，把干净目录（例如 `.temp/upload/`，仅含 `.gitignore`、`README.md`、`ui/`、`src-tauri/`、`docs/`）里的 5 项**整选拖入**即可，同名 `README.md` 与 `.gitignore` 会覆盖初始提交。
+
+> ⚠️ 网页上传**不读 `.gitignore`**：千万不要直接拖整个 `src-tauri/` 原目录，那会把 `src-tauri/target/`（数 GB 编译产物）一起传上去。若要拖原目录，请先只复制白名单文件到临时目录再拖。
+> 仓库若在建库时勾选了 MIT `LICENSE`，则保留仓库里的 `LICENSE` 不传，本地 `README.md` 的许可徽章与「许可」一节已按 MIT 对齐。
 
 ---
 
