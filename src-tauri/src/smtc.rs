@@ -11,8 +11,9 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Mgr,
     GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
@@ -71,16 +72,71 @@ where
     }
 }
 
+/* ---------- 会话选择：不盲信 GetCurrentSession() ---------- */
+// GetCurrentSession() 只返回系统「最后活动」的会话；多个播放器同时开着时，
+// 可能选到已暂停/不报封面的那个。这里扫一遍 GetSessions()，按
+// 正在播放(4) + 有标题(3) + 有缩略图(2) 打分挑最佳，最多看 6 个会话防止卡顿。
+fn pick_session(mgr: &Mgr) -> Option<(Session, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>)> {
+    let sessions = mgr.GetSessions().ok()?;
+    let n = sessions.Size().ok()?.min(6);
+    let mut best: Option<(i32, Session, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>)> = None;
+    for i in 0..n {
+        let Ok(s) = sessions.GetAt(i) else { continue };
+        let playing = s
+            .GetPlaybackInfo()
+            .ok()
+            .and_then(|p| p.PlaybackStatus().ok())
+            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            .unwrap_or(false);
+        let props = s
+            .TryGetMediaPropertiesAsync()
+            .ok()
+            .and_then(|op| op.get().ok());
+        let has_title = props
+            .as_ref()
+            .and_then(|p| p.Title().ok())
+            .map(|t| !t.is_empty())
+            .unwrap_or(false);
+        let has_thumb = props.as_ref().and_then(|p| p.Thumbnail().ok()).is_some();
+        let score = (playing as i32) * 4 + (has_title as i32) * 3 + (has_thumb as i32) * 2;
+        if score == 0 {
+            continue;
+        }
+        if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+            best = Some((score, s, props));
+        }
+        if score >= 9 {
+            break;
+        }
+    }
+    best.map(|(_, s, p)| (s, p))
+}
+
 /* ---------- 同步实现（在线程池线程里跑） ---------- */
-fn state_inner() -> Result<AudioState, String> {
+// 只取元数据，不读封面缩略图；封面由 smtc_state 用独立超时读取，
+// 避免一次慢缩略图拖垮整个 state（2500ms）导致标题/进度一起丢失。
+fn state_inner() -> Result<(AudioState, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>), String> {
     let mgr = werr(manager())?;
     let mut st = AudioState::default();
     // 无活动会话 -> 返回默认值（active=false），不算错误
-    let Ok(session) = mgr.GetCurrentSession() else {
-        return Ok(st);
+    let (session, props_opt) = match pick_session(&mgr) {
+        Some(v) => v,
+        None => {
+            let Ok(session) = mgr.GetCurrentSession() else {
+                return Ok((st, None));
+            };
+            let props = session
+                .TryGetMediaPropertiesAsync()
+                .ok()
+                .and_then(|op| op.get().ok());
+            (session, props)
+        }
+    };
+    let props = match props_opt {
+        Some(p) => p,
+        None => werr(werr(session.TryGetMediaPropertiesAsync())?.get())?,
     };
     // 注：windows 0.58 中 WinRT 接口方法本身已非 unsafe
-    let props = werr(werr(session.TryGetMediaPropertiesAsync())?.get())?;
     st.title = props.Title().map(|s| s.to_string()).unwrap_or_default();
     st.artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
     st.active = !st.title.is_empty();
@@ -142,36 +198,70 @@ fn state_inner() -> Result<AudioState, String> {
         st.app = name;
         st.app_icon = crate::privacy::icon_for(&exe);
     }
-    // ---- 封面：按曲目指纹缓存，同一首歌只读一次缩略图 ----
+    // ---- 封面指纹（实际读取在 smtc_state 中独立超时进行）----
     st.cover_key = format!(
         "{}|{}|{}",
         st.title.to_lowercase(),
         st.artist.to_lowercase(),
         st.duration_ms
     );
-    st.cover = cover_for(&props, &st.cover_key);
-    Ok(st)
+    st.cover = cached_cover(&st.cover_key).unwrap_or_default();
+    Ok((st, Some(props)))
 }
 
-/* ---------- 封面：SMTC 缩略图 → data URL（按曲目指纹缓存） ---------- */
-static COVER_CACHE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+/* ---------- 封面：SMTC 缩略图 → data URL ---------- */
+// 缓存纪律：只缓存「成功读到」的封面；失败不写成功缓存，改为 3s 短 TTL 负缓存，
+// 避免播放器刚切歌时缩略图尚未就绪被永久记住，也避免每轮轮询都重复读流。
+struct CoverCache {
+    key: String,
+    data: String,
+    fail_key: String,
+    fail_at: Option<Instant>,
+}
+static COVER_CACHE: Mutex<CoverCache> = Mutex::new(CoverCache {
+    key: String::new(),
+    data: String::new(),
+    fail_key: String::new(),
+    fail_at: None,
+});
+const COVER_MAX_BYTES: usize = 32 * 1024 * 1024;
+const COVER_FAIL_TTL_MS: u64 = 3000;
 
-fn cover_for(
+fn cached_cover(key: &str) -> Option<String> {
+    let g = COVER_CACHE.lock().unwrap();
+    if g.key == key && !g.data.is_empty() {
+        Some(g.data.clone())
+    } else {
+        None
+    }
+}
+
+fn cover_recently_failed(key: &str) -> bool {
+    let g = COVER_CACHE.lock().unwrap();
+    g.fail_key == key
+        && g.fail_at
+            .map(|t| (t.elapsed().as_millis() as u64) < COVER_FAIL_TTL_MS)
+            .unwrap_or(false)
+}
+
+fn mark_cover_fail(key: &str) {
+    let mut g = COVER_CACHE.lock().unwrap();
+    g.fail_key = key.to_string();
+    g.fail_at = Some(Instant::now());
+}
+
+fn read_cover(
     props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
     key: &str,
 ) -> String {
-    {
-        let g = COVER_CACHE.lock().unwrap();
-        if g.0 == key {
-            return g.1.clone();
-        }
+    if let Some(data) = cached_cover(key) {
+        return data;
     }
-    let mut data = String::new();
     let read = || -> Option<Vec<u8>> {
         let thumb = props.Thumbnail().ok()?;
         let stream = thumb.OpenReadAsync().ok()?.get().ok()?;
         let size = stream.Size().ok()? as usize;
-        if size == 0 || size > 8 * 1024 * 1024 {
+        if size == 0 || size > COVER_MAX_BYTES {
             return None;
         }
         let input = stream.GetInputStreamAt(0).ok()?;
@@ -184,22 +274,31 @@ fn cover_for(
         reader.ReadBytes(&mut buf).ok()?;
         Some(buf)
     };
-    if let Some(buf) = read() {
-        let mime = if buf.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-            "image/png"
-        } else if buf.starts_with(&[0xFF, 0xD8]) {
-            "image/jpeg"
-        } else if buf.starts_with(b"GIF8") {
-            "image/gif"
-        } else if buf.starts_with(b"RIFF") {
-            "image/webp"
-        } else {
-            "image/jpeg"
-        };
-        data = format!("data:{};base64,{}", mime, crate::notif::b64_encode(&buf));
-    }
+    let Some(buf) = read() else {
+        mark_cover_fail(key);
+        return String::new();
+    };
+    let mime = if buf.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if buf.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if buf.starts_with(b"GIF8") {
+        "image/gif"
+    } else if buf.starts_with(b"RIFF") {
+        "image/webp"
+    } else if buf.starts_with(b"BM") {
+        "image/bmp"
+    } else {
+        "image/jpeg"
+    };
+    let data = format!("data:{};base64,{}", mime, crate::notif::b64_encode(&buf));
     let mut g = COVER_CACHE.lock().unwrap();
-    *g = (key.to_string(), data.clone());
+    *g = CoverCache {
+        key: key.to_string(),
+        data: data.clone(),
+        fail_key: String::new(),
+        fail_at: None,
+    };
     data
 }
 
@@ -773,8 +872,32 @@ fn aumid_inner() -> Result<String, String> {
 /* ---------- 对外命令（全部带超时） ---------- */
 #[tauri::command]
 pub async fn smtc_state(known: Option<String>) -> Result<AudioState, String> {
-    // 2500ms：切歌那一拍可能顺带读一次 SMTC 封面缩略图（有缓存，只发生一次）
-    let mut st = guarded(state_inner, 2500, "state").await?;
+    // 元数据 2500ms 独立预算；封面另起 1800ms 预算，慢缩略图不再连坐标题/进度
+    let (mut st, props) = guarded(state_inner, 2500, "state").await?;
+    if st.active {
+        let key = st.cover_key.clone();
+        let mut cover = cached_cover(&key);
+        if cover.is_none() && !cover_recently_failed(&key) {
+            if let Some(p) = props {
+                let cover_key = key.clone();
+                match guarded(move || Ok::<String, String>(read_cover(&p, &cover_key)), 1800, "cover").await {
+                    Ok(c) if !c.is_empty() => cover = Some(c),
+                    _ => mark_cover_fail(&key),
+                }
+            } else {
+                mark_cover_fail(&key);
+            }
+        }
+        match cover {
+            Some(c) => st.cover = c,
+            None => {
+                st.cover.clear();
+                // 用 none| 前缀标记「本首暂时无封面」：前端下一轮拿到真封面时
+                // cover_key 会变化从而触发更新，且同一首歌不会反复清图
+                st.cover_key = format!("none|{key}");
+            }
+        }
+    }
     // 前端已持有同一首歌的封面 → 不再重复传大字符串
     if known.as_deref() == Some(st.cover_key.as_str()) {
         st.cover.clear();
