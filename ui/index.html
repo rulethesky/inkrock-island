@@ -1,0 +1,504 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>墨岩灵动岛</title>
+  <!-- 资源带版本号：WebView2 会缓存 custom protocol 响应（无版本键的
+       style.css 真机上长期返回旧版——红色横线/白色横线/变宽动画全是缓存
+       旧 CSS 所致）。每次 UI 改动必须 bump vNN 强制重取 -->
+  <link rel="stylesheet" href="style.css?v=208" />
+</head>
+<body>
+  <div id="island" class="collapsed">
+
+    <!-- 形变舞台层：仅 morph 期间显示，铺满整窗深色。rgn 形状动画期间窗口内
+         任何形状都露出不透明深色，从不出现透明像素 → 彻底杜绝白边/白窗体 -->
+    <div id="stage"></div>
+
+    <!-- ============ 收起态胶囊（时间 + 未读红点 + 播放音浪） ============ -->
+    <div id="capsule">
+      <div class="cap-main">
+        <span class="cap-time" id="capTime" hidden>--:--</span>
+        <span class="cap-unread" id="capDot" hidden></span>
+        <span class="cap-priv" id="capPriv" hidden></span>
+        <span class="cap-item" id="capAudio" data-tip="正在播放">
+          <span class="cap-cover" id="capCover"></span>
+          <span class="wave"><i></i><i></i><i></i><i></i></span>
+        </span>
+        <!-- 空模式（未开启待机显示）右侧指示点：红点=有未读 / 橙点=隐私占用；开启任意待机内容后隐藏 -->
+        <span class="cap-sig" id="capSig" hidden><i class="cap-sigdot red" id="sigUnread" hidden></i><i class="cap-sigdot amber" id="sigPriv" hidden></i></span>
+      </div>
+      <!-- 通知到达态：应用图标 + 文案（iOS 灵动岛：弹入 + 边框闪光 2s） -->
+      <div class="cap-note" id="capNote">
+        <span class="nt-pic" id="capNoteIco"></span>
+        <span class="cap-note-text" id="capNoteText">你收到一条消息</span>
+      </div>
+    </div>
+
+    <!-- ============ 小白条态（Ctrl+Alt+N 切换：屏幕顶端中央极简横线） ============ -->
+    <nav id="navBar"></nav>
+
+    <!-- ============ 展开态面板 ============ -->
+    <div id="panel">
+      <header class="panel-head">
+        <!-- 拖拽把手独立在左侧（标题+握把），不再占用中间的视图切换图标 -->
+        <div class="ph-drag" id="panelDrag" aria-label="拖动窗口">
+          <svg class="ph-grip" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1.35"/><circle cx="7" cy="3" r="1.35"/><circle cx="3" cy="8" r="1.35"/><circle cx="7" cy="8" r="1.35"/><circle cx="3" cy="13" r="1.35"/><circle cx="7" cy="13" r="1.35"/></svg>
+          <span id="viewTitle">天气</span>
+        </div>
+        <div id="viewNav" role="tablist" aria-label="视图切换"></div>
+        <button class="ph-set" id="setBtn" data-tip="设置" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg></button>
+      </header>
+
+      <main id="views">
+        <!-- 天气 -->
+        <section class="view" id="v-weather">
+          <div class="wx-top">
+            <div>
+              <div class="wx-big"><span id="wxTemp">--</span><small>°</small></div>
+              <div class="wx-sub-wrap" id="wxCityWrap" data-tip="点击更换位置">
+                <span class="wx-loc-ico" id="wxCityIco"></span>
+                <span class="wx-sub" id="wxCity">深圳市 · --</span>
+              </div>
+            </div>
+            <div class="wx-icon" id="wxIcon"></div>
+          </div>
+          <div class="wx-hours" id="wxHours"></div>
+          <div class="wx-days" id="wxDays"></div>
+          <div class="wx-foot" id="wxFoot"></div>
+          <div class="mock-flag" id="wxMock" hidden>离线 · 示例数据</div>
+
+          <!-- 位置设置（点击城市名展开） -->
+          <div class="wx-loc" id="wxLoc" hidden>
+            <div class="wx-loc-row">
+              <span class="loc-cur" id="locCur">当前：深圳市</span>
+              <button class="loc-btn" id="locAuto">系统定位</button>
+            </div>
+            <div class="wx-loc-search">
+              <input id="locQ" placeholder="输入城市名：北京 / hangzhou / Tokyo" maxlength="30" />
+              <button class="loc-btn" id="locGo">搜索</button>
+            </div>
+            <div class="loc-results" id="locRes"></div>
+            <div class="loc-msg" id="locMsg" hidden></div>
+          </div>
+        </section>
+
+        <!-- 日历 -->
+        <section class="view" id="v-calendar">
+          <div class="cal-head">
+            <b id="calTitle"></b>
+            <span class="cal-nav"><b data-m="-1">‹</b><b data-m="1">›</b></span>
+          </div>
+          <div class="cal-week" id="calWeek"></div>
+          <!-- 翻月动画舞台：旧月网格克隆成绝对定位幽灵层滑出淡去，新网格反向滑入 -->
+          <div class="cal-stage" id="calStage"><div class="cal-grid" id="calGrid"></div></div>
+          <div class="cal-legend">
+            <span class="lg-hol">休</span><span class="lg-work">班</span>
+            <span class="lg-note">法定休假日 · 调休日</span>
+            <span class="lg-lunar" id="calHolid" hidden></span>
+          </div>
+          <div class="cal-events" id="calEvents"></div>
+          <div class="cal-hint"><b>输入示例</b><span>14:00 评审 · 评审 14:00 · 交水费（时间可省）</span></div>
+          <div class="cal-add">
+            <span id="calAddLabel">+</span>
+            <input id="calInput" maxlength="60" placeholder="添加日程…" />
+            <button id="calRemindBtn" type="button" data-tip="提前多久提醒">提前 1 分钟</button>
+          </div>
+        </section>
+
+        <!-- 消息通知 -->
+        <section class="view" id="v-notify">
+          <div class="cl-head">
+            <b>通知</b>
+            <span class="nt-head-right">
+              <span id="wxPill" class="wx-pill" hidden data-tip="点击唤起微信">微信 · 新消息</span>
+              <span class="nt-btn" id="ntTest">测试</span>
+              <span id="ntClear">清空</span>
+            </span>
+          </div>
+          <div class="nt-channel" id="ntChannel" hidden></div>
+          <div class="nt-filters" id="ntFilters" hidden></div>
+          <div class="nt-list" id="ntList"></div>
+          <div class="nt-tip">微信 / QQ 未读走任务栏闪烁通道（仅红点语义，点 pill 唤起对应应用）；邮件等其他系统通知走通知平台监听实时推送（点卡片跳回源程序）</div>
+        </section>
+
+        <!-- 音频（封面/标题可点进入播放器 · 进度条可点击快进） -->
+        <section class="view" id="v-audio">
+          <div class="au-hero">
+            <div class="au-cover" id="auCover" data-tip="点击打开播放器"></div>
+            <div class="au-meta">
+              <div class="au-state-row">
+                <button class="au-app" id="auApp" hidden data-tip="打开播放程序" aria-label="打开播放程序"><img id="auAppIc" alt="" /></button>
+                <div class="au-state" id="auState">未在播放</div>
+              </div>
+              <div class="au-title" id="auTitle" data-tip="点击打开播放器">暂无播放</div>
+              <div class="au-artist" id="auArtist">—</div>
+            </div>
+          </div>
+          <div class="au-lyric" id="auLyric" hidden>
+            <div class="au-ly-viewport" id="auLyViewport">
+              <div class="au-ly-list" id="auLyList"></div>
+            </div>
+          </div>
+          <!-- 声浪：WASAPI 回环真实频谱（16 频带 → 平滑镜像声波带），采集不可用时前端伪谱兜底 -->
+          <div class="au-spec" id="auSpec" aria-hidden="true"><canvas id="auSpecCv"></canvas></div>
+          <div class="au-track">
+            <span id="auPos">0:00</span>
+            <div class="au-bar" id="auBar" data-tip="点击跳到该位置" data-tip-pos="top"><i id="auFill"></i></div>
+            <span id="auDur">0:00</span>
+          </div>
+          <div class="au-ctrl" id="auControl">
+            <button class="au-btn side" data-act="prev" id="auPrev" data-tip="上一首" data-tip-pos="top" aria-label="上一首"></button>
+            <button class="au-btn big" data-act="toggle" id="auToggle" data-tip="播放 / 暂停" data-tip-pos="top" aria-label="播放或暂停"></button>
+            <button class="au-btn side" data-act="next" id="auNext" data-tip="下一首" data-tip-pos="top" aria-label="下一首"></button>
+          </div>
+          <div class="au-vol-wrap">
+            <div class="au-vol" id="auVol">
+              <span class="au-vol-label">音量</span>
+              <span class="au-vol-sep" aria-hidden="true"></span>
+              <button class="au-btn vol" data-act="voldown" id="auVolDown" data-tip="音量 −" aria-label="音量减"></button>
+              <button class="au-btn vol" data-act="mute" id="auMute" data-tip="静音 / 取消静音" aria-label="静音或取消静音"></button>
+              <button class="au-btn vol" data-act="volup" id="auVolUp" data-tip="音量 +" aria-label="音量加"></button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 设备（本机电量 + 蓝牙设备卡） -->
+        <section class="view" id="v-battery">
+          <div class="bt-top">
+            <div class="bt-body"><i id="btFill"></i></div>
+            <div class="bt-meta">
+              <div class="bt-num"><span id="btNum">--</span><small>%</small></div>
+              <div class="bt-sub" id="btSub">剩余 --</div>
+            </div>
+            <div class="bt-bolt" id="btBolt">⚡</div>
+          </div>
+          <div class="bt-devs-head">
+            <span>蓝牙设备</span>
+            <span class="bt-devs-badge" id="btBadge">--</span>
+          </div>
+          <div class="bt-cards" id="btDevs"></div>
+          <div class="bt-devs-head">
+            <span>U 盘 / 可移动磁盘</span>
+            <span class="bt-devs-badge" id="usbBadge">--</span>
+          </div>
+          <div class="bt-cards" id="usbDevs"></div>
+          <div class="nt-tip" id="usbMsg" hidden></div>
+          <div class="nt-tip">点击蓝牙设备卡打开系统蓝牙设置；电量经蓝牙栈实时读取（HFP/标准协议），读不到只显示已连接 · 右键 U 盘卡可弹出设备</div>
+        </section>
+
+        <!-- 监控（CPU/内存 + 进程管理） -->
+        <section class="view" id="v-sys">
+          <div class="sys-hero">
+            <div class="sys-info">
+              <div class="sys-info-name" id="sysHostName">—</div>
+              <div class="sys-info-row"><span>系统</span><b id="sysOs">—</b></div>
+              <div class="sys-info-row"><span>处理器</span><b id="sysCpuName">—</b></div>
+              <div class="sys-info-row"><span>核心</span><b id="sysCores">—</b></div>
+              <div class="sys-info-row"><span>开机时长</span><b id="sysUptime">—</b></div>
+            </div>
+            <div class="sys-rings">
+              <div class="sys-ring" data-tip="CPU 占用">
+                <svg viewBox="0 0 120 120">
+                  <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
+                  <circle class="ring-fg" id="sysCpuArc" cx="60" cy="60" r="52"></circle>
+                </svg>
+                <div class="sys-ring-center"><b id="sysCpu">--</b><small>%</small></div>
+                <span class="sys-ring-label">CPU</span>
+              </div>
+              <div class="sys-ring" data-tip="内存占用">
+                <svg viewBox="0 0 120 120">
+                  <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
+                  <circle class="ring-fg mem" id="sysMemArc" cx="60" cy="60" r="52"></circle>
+                </svg>
+                <div class="sys-ring-center"><b id="sysMemPct">--</b><small>%</small></div>
+                <span class="sys-ring-label">内存</span>
+              </div>
+            </div>
+          </div>
+          <div class="sys-mem-detail" id="sysMemDetail">-- GB / -- GB</div>
+          <div class="sys-proc-title"><span>全部进程 · 按内存</span><span class="sys-hint">右键可结束任务</span></div>
+          <div class="sys-cols">
+            <span class="c-name sc" data-key="name" data-tip="按名称排序">程序<i class="sc-arr"></i></span>
+            <span class="c-cpu sc" data-key="cpu" data-tip="按 CPU 排序">CPU<i class="sc-arr"></i></span>
+            <span class="c-mem sc" data-key="mem_mb" data-tip="按内存排序">内存<i class="sc-arr"></i></span>
+            <span class="c-memp sc" data-key="mem_percent" data-tip="按占用率排序">占用率<i class="sc-arr"></i></span>
+          </div>
+          <div class="sys-procs" id="sysProcs"></div>
+        </section>
+
+        <!-- 剪贴板 -->
+        <section class="view" id="v-clip">
+          <div class="cl-head"><b>剪贴板</b><span id="clCount">0 条</span></div>
+          <div class="cl-list" id="clList"></div>
+          <div class="nt-tip" id="clTip">复制任何文本后自动出现在这里；保留最近 8 小时，过期自动清理 · 点击条目复制 · 右键删除/清空</div>
+        </section>
+
+      </main>
+
+      <!-- 设置覆盖层（独立界面：树形分组——按视图归属收纳全部功能开关与数据动作） -->
+      <section id="setOverlay">
+        <div class="cl-head"><span class="set-back" id="setBack" data-tip="返回 (Esc)">‹</span><b>设置</b><span class="set-hint">改动即时生效</span></div>
+
+        <details class="set-tree" open>
+          <summary>通用</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>外观主题</b><small>暗色 / 亮色 / 亚克力 / 磨砂玻璃（自绘冷调渐变玻璃）/ 自定义（自动配色保证可读）</small></div>
+              <select class="set-sel" data-setstr="theme">
+                <option value="dark">暗色</option><option value="light">亮色</option><option value="acrylic">亚克力</option><option value="liquid">磨砂玻璃</option><option value="custom">自定义</option>
+              </select>
+            </div>
+            <div class="set-row" id="setCustomRow" hidden>
+              <div class="set-info"><b>主题底色</b><small>文字与叠层颜色按底色自动推导（WCAG 对比度校验）</small></div>
+              <div class="set-color-wrap"><input type="color" id="setCustomColor" value="#1f2430" data-tip="选择主题底色" /></div>
+            </div>
+            <div class="set-swatches" id="setSwatches" hidden>
+              <i data-c="#1f2430" style="background:#1f2430" data-tip="石墨蓝"></i>
+              <i data-c="#14211c" style="background:#14211c" data-tip="墨绿"></i>
+              <i data-c="#2a171b" style="background:#2a171b" data-tip="酒红"></i>
+              <i data-c="#241b2e" style="background:#241b2e" data-tip="暮紫"></i>
+              <i data-c="#f3efe6" style="background:#f3efe6" data-tip="米白"></i>
+              <i data-c="#f4e9ec" style="background:#f4e9ec" data-tip="樱粉"></i>
+              <i data-c="#e8f0f8" style="background:#e8f0f8" data-tip="雾蓝"></i>
+              <i data-c="#eef3e6" style="background:#eef3e6" data-tip="苔白"></i>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>待机显示 · 时间</b><small>默认全部关闭：空胶囊只显示指示（图标在左、红/橙点/音浪在右）；开启任一项后左侧才显示内容，通知布局回到图标组带角点</small></div>
+              <span class="set-sw" data-set="capTime"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>待机显示 · 日期</b><small>几月几日 周几（可与时间 / 天气并排）</small></div>
+              <span class="set-sw" data-set="capDate"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>待机显示 · 天气</b><small>天气线稿图标 + 当前温度</small></div>
+              <span class="set-sw" data-set="capWeather"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>待机显示 · 灵动的眼睛</b><small>开启后独占待机层（跟随光标 / 眨眼 / 打盹），优先级高于时间日期天气</small></div>
+              <span class="set-sw" data-set="capEyes"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>悬停自动展开</b><small>鼠标移到胶囊上自动展开；关闭后用 Ctrl+Alt+I 呼出</small></div>
+              <span class="set-sw" data-set="hoverExpand"></span>
+            </div>
+            <div class="set-row">
+        <div class="set-info"><b>热键切小白条</b><small>Ctrl+Alt+N：胶囊 ↔ 顶端小白条（极简防遮挡）；来消息横线泛红，点击唤起</small></div>
+        <span class="set-sw" data-set="altDodge"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>开机自启</b><small>随 Windows 启动（当前用户）</small></div>
+              <span class="set-sw" data-set="autostart"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>全局热键 Ctrl+Alt+I</b><small>随时呼出 / 收起面板</small></div>
+              <span class="set-sw" data-set="hotkey"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>位置记录</b><small>清除后胶囊回到屏幕顶部居中</small></div>
+              <button class="set-clear" data-clear="pos">恢复居中</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>天气</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.weather"></span>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>日历</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.calendar"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>日程数据</b><small>清空全部日期的日程记录</small></div>
+              <button class="set-clear" data-clear="sched">清空</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>通知</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.notify"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>通知弹层动画</b><small>来消息时胶囊变宽弹出图标；关闭后只亮红点（勿扰）</small></div>
+              <span class="set-sw" data-set="notifyPopup"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>系统通知监听</b><small>邮件 / 系统提示等系统通知捕获</small></div>
+              <span class="set-sw" data-set="notifListen"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>微信 / QQ 未读监听</b><small>任务栏闪烁时胶囊提醒 + 红点</small></div>
+              <span class="set-sw" data-set="wxMonitor"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>提示音</b><small>新消息通知与日程 / 健康提醒时播放提示音</small></div>
+              <span class="set-sw" data-set="soundOn"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>动画通知停留时长</b><small>胶囊弹出通知后停留多久再收回（QQ / 微信 / 健康提醒等所有弹层适用）</small></div>
+              <select class="set-sel" data-setnum="capNotifySec">
+                <option value="2">2 秒</option><option value="3">3 秒</option>
+                <option value="4">4 秒</option><option value="5">5 秒</option>
+                <option value="6">6 秒</option><option value="8">8 秒</option>
+                <option value="10">10 秒</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>微信唤起快捷键</b><small>点微信卡片但无法直接前置窗口时，用此快捷键唤起；须与微信「设置 → 快捷键 → 打开微信」一致（默认 Ctrl+Alt+W）</small></div>
+              <button class="set-key" id="wxHotkeyBtn" type="button">Ctrl+Alt+W</button>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>通知数据</b><small>清空全部已记录的通知</small></div>
+              <button class="set-clear" data-clear="nt">清空</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>音频</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.audio"></span>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>设备</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.battery"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>蓝牙连接提醒</b><small>设备连接 / 断开时弹动画提醒</small></div>
+              <span class="set-sw" data-set="btRemind"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>蓝牙低电量提醒</b><small>已连接设备电量 ≤20% 时弹动画提醒（每台设备提醒一次，充电 / 恢复后复位）</small></div>
+              <span class="set-sw" data-set="btLowBat"></span>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>监控</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.sys"></span>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>剪贴板</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.clip"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>剪贴板历史</b><small>在本机记录复制过的文本，不清空原有剪贴板</small></div>
+              <span class="set-sw" data-set="clipHistory"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>历史数据</b><small id="clipCountHint">0 条记录</small></div>
+              <button class="set-clear" data-clear="clip">清除</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>健康提醒</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>喝水提醒</b><small>连续使用电脑到达间隔后弹出胶囊提醒（受「通知弹层动画」开关约束，勿扰时不弹）</small></div>
+              <span class="set-sw" data-set="healthWater"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>站立提醒</b><small>连续久坐到达间隔后提醒起身活动；键鼠无操作 5 分钟视为休息，自动重新计时</small></div>
+              <span class="set-sw" data-set="healthStand"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>喝水间隔</b><small>连续使用计时到达后提醒一次并重新计时</small></div>
+              <select class="set-sel" data-setnum="healthWaterMin">
+                <option value="20">20 分钟</option><option value="30">30 分钟</option>
+                <option value="45">45 分钟</option><option value="60">60 分钟</option>
+                <option value="90">90 分钟</option><option value="120">120 分钟</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>站立间隔</b><small>久坐计时到达后提醒一次并重新计时</small></div>
+              <select class="set-sel" data-setnum="healthStandMin">
+                <option value="30">30 分钟</option><option value="45">45 分钟</option>
+                <option value="60">60 分钟</option><option value="90">90 分钟</option>
+                <option value="120">120 分钟</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>电脑使用时长</b><small id="healthStat">统计中…</small></div>
+              <button class="set-clear" id="healthPreview" type="button">预览提醒</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>触控板手势</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>三指拖移</b><small>三指按住滑动＝左键拖拽：移动窗口、框选文字。仅支持 Windows 精密触控板；启用时会自动把系统三指手势设为「无」（避免轻点同时打开搜索）</small></div>
+              <span class="set-sw" data-set="gestureDrag"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>拖移速度</b><small>三指在触控板上滑动时鼠标指针的移动速度（整板滑动对应屏幕宽度的比例）</small></div>
+              <select class="set-sel" data-setnum="gestureSpeed">
+                <option value="0.35">慢</option><option value="0.55">标准</option><option value="0.8">快</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>三指轻点复制</b><small>三指快速轻点＝复制当前选中的文本（Ctrl+C）；拖移后松手不会触发复制</small></div>
+              <span class="set-sw" data-set="gestureCopy"></span>
+            </div>
+            <div class="set-row" id="sysGestureRow" hidden>
+              <div class="set-info"><b>系统三指手势冲突</b><small>Windows 自带三指手势已开启，会和拖移 / 轻点叠加触发；一键设为「无」即可（只影响当前用户）</small></div>
+              <button class="set-clear" id="sysGestureOff" type="button">设为无</button>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>触控板状态</b><small id="gestureStat">检测中…</small></div>
+              <button class="set-clear" id="openTouchpadSet" type="button">系统设置</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree" open>
+          <summary>关于</summary>
+          <div class="set-card">
+            <div class="set-row"><div class="set-info"><b>墨岩灵动岛</b><small id="setVersion">v0.1.0</small></div></div>
+            <div class="set-ch" id="setChannels"></div>
+          </div>
+        </details>
+      </section>
+    </div>
+
+  </div>
+  <script src="app.js?v=201"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "灵动岛主窗口基础权限：invoke 自定义命令 + 事件监听",
+  "windows": ["island"],
+  "permissions": ["core:default"]
+}
