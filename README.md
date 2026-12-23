@@ -95,7 +95,7 @@
 
 ```bash
 # 1. 拉取代码
-git clone https://github.com/<你的用户名>/InkRock-Island.git
+git clone https://github.com/rulethesky/inkrock-island.git
 cd InkRock-Island
 
 # 2. 编译 release（首次会编译依赖，约 2~4 分钟）
