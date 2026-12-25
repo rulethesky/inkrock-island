@@ -115,7 +115,7 @@ fn pick_session(mgr: &Mgr) -> Option<(Session, Option<GlobalSystemMediaTransport
 /* ---------- 同步实现（在线程池线程里跑） ---------- */
 // 只取元数据，不读封面缩略图；封面由 smtc_state 用独立超时读取，
 // 避免一次慢缩略图拖垮整个 state（2500ms）导致标题/进度一起丢失。
-fn state_inner() -> Result<(AudioState, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>), String> {
+fn state_inner(known_app: Option<&str>) -> Result<(AudioState, Option<GlobalSystemMediaTransportControlsSessionMediaProperties>), String> {
     let mgr = werr(manager())?;
     let mut st = AudioState::default();
     // 无活动会话 -> 返回默认值（active=false），不算错误
@@ -194,18 +194,20 @@ fn state_inner() -> Result<(AudioState, Option<GlobalSystemMediaTransportControl
         .SourceAppUserModelId()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if let Some((name, exe)) = find_app_for_aumid(&aumid) {
+    if let Some((name, exe)) = find_app_cached(&aumid) {
         st.app = name;
-        st.app_icon = crate::privacy::icon_for(&exe);
+        // 前端已持有该程序图标 → 跳过图标 base64 克隆与每秒下发（knownApp）
+        if known_app != Some(st.app.as_str()) {
+            st.app_icon = crate::privacy::icon_for(&exe);
+        }
     }
-    // ---- 封面指纹（实际读取在 smtc_state 中独立超时进行）----
+    // ---- 封面指纹（实际读取在 smtc_state 中独立超时进行；不在此处克隆封面）----
     st.cover_key = format!(
         "{}|{}|{}",
         st.title.to_lowercase(),
         st.artist.to_lowercase(),
         st.duration_ms
     );
-    st.cover = cached_cover(&st.cover_key).unwrap_or_default();
     Ok((st, Some(props)))
 }
 
@@ -300,6 +302,25 @@ fn read_cover(
         fail_at: None,
     };
     data
+}
+
+/* ---------- AUMID → 播放器进程：缓存最近一次结果 ---------- */
+// state_inner 每秒执行一次；旧实现每次都 CreateToolhelp32Snapshot 扫全部进程 +
+// OpenProcess 读映像路径。同一 AUMID 下缓存命中即可，切播放器时才重新扫描。
+static AUMID_CACHE: Mutex<Option<(String, Option<(String, String)>)>> = Mutex::new(None);
+
+fn find_app_cached(aumid: &str) -> Option<(String, String)> {
+    {
+        let g = AUMID_CACHE.lock().unwrap();
+        if let Some((k, v)) = &*g {
+            if k == aumid {
+                return v.clone();
+            }
+        }
+    }
+    let r = find_app_for_aumid(aumid);
+    *AUMID_CACHE.lock().unwrap() = Some((aumid.to_string(), r.clone()));
+    r
 }
 
 /* ---------- AUMID → 运行中的播放器进程（名字 + exe 全路径） ---------- */
@@ -829,7 +850,14 @@ fn lyric_inner(title: &str, artist: &str, duration_ms: i64) -> Result<String, St
         res.len(),
         t0.elapsed().as_millis()
     );
-    LYRIC_CACHE.lock().unwrap().insert(key, res.clone());
+    {
+        // 单曲 LRC 数 KB，上限 80 首：长时间播放不无限增长
+        let mut c = LYRIC_CACHE.lock().unwrap();
+        if c.len() >= 80 {
+            c.clear();
+        }
+        c.insert(key, res.clone());
+    }
     Ok(res)
 }
 
@@ -871,11 +899,15 @@ fn aumid_inner() -> Result<String, String> {
 
 /* ---------- 对外命令（全部带超时） ---------- */
 #[tauri::command]
-pub async fn smtc_state(known: Option<String>) -> Result<AudioState, String> {
+pub async fn smtc_state(known: Option<String>, known_app: Option<String>) -> Result<AudioState, String> {
     // 元数据 2500ms 独立预算；封面另起 1800ms 预算，慢缩略图不再连坐标题/进度
-    let (mut st, props) = guarded(state_inner, 2500, "state").await?;
+    let (mut st, props) = guarded(move || state_inner(known_app.as_deref()), 2500, "state").await?;
     if st.active {
         let key = st.cover_key.clone();
+        // 前端已持有同一首歌的封面 → 直接返回，不再克隆缓存里的大字符串（旧实现每秒克隆再清空）
+        if known.as_deref() == Some(key.as_str()) {
+            return Ok(st);
+        }
         let mut cover = cached_cover(&key);
         if cover.is_none() && !cover_recently_failed(&key) {
             if let Some(p) = props {

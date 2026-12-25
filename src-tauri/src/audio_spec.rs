@@ -101,6 +101,7 @@ fn run_once(app: &AppHandle) -> Result<(), String> {
         let mut env = [0f32; BANDS];
         let mut fresh = false;
         let mut last_emit = Instant::now() - Duration::from_millis(FRAME_MS as u64);
+        let mut was_audible = false; // 上一帧是否在出声（只发下降沿那一帧全 0）
 
         loop {
             // 把当前所有数据包排干
@@ -182,8 +183,15 @@ fn run_once(app: &AppHandle) -> Result<(), String> {
                         }
                     }
                 }
-                let payload = SpecPayload { b: env.to_vec() };
-                let _ = app.emit("audio://spec", &payload);
+                // 静音静默：旧实现无论有没有声音都 22 帧/秒 emit 全 0 频带，
+                // 无音乐时纯属 IPC/GC 空转。改为只在出声时广播；有声→静音下降沿
+                // 补发一帧全 0 让前端柱体落地，之后停发（前端 1.5s 无实时能量自动切伪谱）。
+                let audible = env.iter().any(|v| *v > 0.006);
+                if audible || was_audible {
+                    let payload = SpecPayload { b: env.to_vec() };
+                    let _ = app.emit("audio://spec", &payload);
+                }
+                was_audible = audible;
             } else {
                 std::thread::sleep(Duration::from_millis(6));
             }

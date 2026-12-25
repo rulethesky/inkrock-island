@@ -24,6 +24,7 @@ fn autostart_set(app: tauri::AppHandle, on: bool) -> Result<bool, String> {
 }
 mod clip;
 mod config;
+mod downloads;
 mod geo;
 mod gesture;
 mod health;
@@ -70,7 +71,7 @@ fn channel_status() -> ChannelStatus {
         bt_aep: bt::aep_ok(),
         hotkey: win::hotkey_enabled(),
         autostart: autostart::is_enabled(),
-        version: "0.1.0",
+        version: "0.2.0",
     }
 }
 
@@ -79,6 +80,16 @@ fn channel_status() -> ChannelStatus {
 fn open_bt_settings() -> Result<(), String> {
     std::process::Command::new("explorer.exe")
         .arg("ms-settings:bluetooth")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// 长按胶囊快捷开关 → 跳系统 Wi-Fi 设置页（ms-settings 协议）
+#[tauri::command]
+fn open_wifi_settings() -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg("ms-settings:network-wifi")
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -137,11 +148,17 @@ fn main() {
             sysinfo::sys_stat,
             sysinfo::sys_processes,
             sysinfo::sys_host_info,
+            sysinfo::disk_temp_stat,
+            downloads::download_status,
             sysinfo::kill_process,
             sysinfo::open_file_location,
             win::volume_key,
+            win::audio_level,
+            win::brightness_step,
+            win::grow_rgn,
             channel_status,
             open_bt_settings,
+            open_wifi_settings,
             autostart_get,
             autostart_set,
             win::set_hotkey_enabled,
@@ -185,11 +202,27 @@ fn main() {
             //   屏幕零像素（实测"胶囊不见了"的根因）。
             // - RDP/云桌面环境该误判被进一步放大。
             // CalculateNativeWinOcclusion 是透明置顶窗口的标准关闭项。
+            // 内存相关参数（不改任何功能）：
+            // · --js-flags 限制 V8 老生代 64MB + 新生代半空间 4MB（默认半空间 16MB×2），
+            //   防止常驻页面把垃圾堆到上百 MB 才做一次大 GC
+            // · 关掉 WebView2 用不到的后台网络/组件更新/同步/扩展/域信誉等常驻服务
             .additional_browser_args(
-                "--disable-features=SpareRendererForSitePerProcess,msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,msWebOOUI \
+                "--disable-features=SpareRendererForSitePerProcess,msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AutofillServerCommunication \
                  --disable-background-timer-throttling \
                  --disable-backgrounding-occluded-windows \
-                 --disable-renderer-backgrounding",
+                 --disable-renderer-backgrounding \
+                 --disable-background-networking \
+                 --disable-component-update \
+                 --disable-sync \
+                 --disable-default-apps \
+                 --disable-extensions \
+                 --disable-domain-reliability \
+                 --disable-client-side-phishing-detection \
+                 --metrics-recording-only \
+                 --no-first-run \
+                 --no-default-browser-check \
+                 --disk-cache-size=1048576 \
+                 --js-flags=\"--max-old-space-size=64 --max-semi-space-size=4\"",
             )
             .build()?;
 

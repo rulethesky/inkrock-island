@@ -7,7 +7,7 @@
   <!-- 资源带版本号：WebView2 会缓存 custom protocol 响应（无版本键的
        style.css 真机上长期返回旧版——红色横线/白色横线/变宽动画全是缓存
        旧 CSS 所致）。每次 UI 改动必须 bump vNN 强制重取 -->
-  <link rel="stylesheet" href="style.css?v=210" />
+  <link rel="stylesheet" href="style.css?v=224" />
 </head>
 <body>
   <div id="island" class="collapsed">
@@ -15,6 +15,21 @@
     <!-- 形变舞台层：仅 morph 期间显示，铺满整窗深色。rgn 形状动画期间窗口内
          任何形状都露出不透明深色，从不出现透明像素 → 彻底杜绝白边/白窗体 -->
     <div id="stage"></div>
+
+    <!-- 长按胶囊弹出的 iOS 式快捷开关（勿扰/静音/Wi-Fi/蓝牙） -->
+    <div id="longMenu" hidden>
+      <button type="button" class="lm-item" data-act="dnd"><span class="lm-ico" id="lmDndIco"></span><span class="lm-txt">勿扰</span><span class="lm-state" id="lmDndState"></span></button>
+      <button type="button" class="lm-item" data-act="mute"><span class="lm-ico" id="lmMuteIco"></span><span class="lm-txt">静音</span><span class="lm-state" id="lmMuteState"></span></button>
+      <button type="button" class="lm-item" data-act="wifi"><span class="lm-ico" id="lmWifiIco"></span><span class="lm-txt">Wi-Fi</span></button>
+      <button type="button" class="lm-item" data-act="bt"><span class="lm-ico" id="lmBtIco"></span><span class="lm-txt">蓝牙</span></button>
+    </div>
+
+    <!-- 悬停胶囊滚轮调音量/亮度的 iOS 式悬浮反馈条 -->
+    <div id="tuneHud" hidden>
+      <span class="th-ico" id="tuneIco"></span>
+      <span class="th-bar"><i id="tuneFill"></i></span>
+      <span class="th-num" id="tuneNum">0%</span>
+    </div>
 
     <!-- ============ 收起态胶囊（时间 + 未读红点 + 播放音浪） ============ -->
     <div id="capsule">
@@ -24,8 +39,10 @@
         <span class="cap-priv" id="capPriv" hidden></span>
         <span class="cap-item" id="capAudio" data-tip="正在播放">
           <span class="cap-cover" id="capCover"></span>
-          <span class="wave"><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="wave"><i></i><i></i><i></i><i></i><i></i><i></i></span>
         </span>
+        <!-- 下载进度环：有活跃下载时取代音浪显示在胶囊右端 -->
+        <span class="cap-dl" id="capDl" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="cdl-bg" cx="10" cy="10" r="7.6"></circle><circle class="cdl-fg" id="capDlArc" cx="10" cy="10" r="7.6"></circle></svg></span>
         <!-- 空模式（未开启待机显示）右侧指示点：红点=有未读 / 橙点=隐私占用；开启任意待机内容后隐藏 -->
         <span class="cap-sig" id="capSig" hidden><i class="cap-sigdot red" id="sigUnread" hidden></i><i class="cap-sigdot amber" id="sigPriv" hidden></i></span>
       </div>
@@ -120,7 +137,7 @@
           <div class="nt-channel" id="ntChannel" hidden></div>
           <div class="nt-filters" id="ntFilters" hidden></div>
           <div class="nt-list" id="ntList"></div>
-          <div class="nt-tip">微信 / QQ 未读走任务栏闪烁通道（仅红点语义，点 pill 唤起对应应用）；邮件等其他系统通知走通知平台监听实时推送（点卡片跳回源程序）</div>
+          <div class="nt-tip">微信 / QQ 未读走任务栏闪烁通道（仅红点语义，点 pill 唤起对应应用）；邮件等其他系统通知走通知平台监听实时推送（点卡片跳回源程序）· 摄像头 / 麦克风开关记录在「其他」· 消息 / 蓝牙 / 其他 / 历史日程均保留 7 天</div>
         </section>
 
         <!-- 音频（封面/标题可点进入播放器 · 进度条可点击快进） -->
@@ -218,6 +235,8 @@
             </div>
           </div>
           <div class="sys-mem-detail" id="sysMemDetail">-- GB / -- GB</div>
+          <div class="sys-disk-temp" id="sysDiskTemp">磁盘 / 温度检测中…</div>
+          <div class="sys-dl" id="sysDl" hidden></div>
           <div class="sys-proc-title"><span>全部进程 · 按内存</span><span class="sys-hint">右键可结束任务</span></div>
           <div class="sys-cols">
             <span class="c-name sc" data-key="name" data-tip="按名称排序">程序<i class="sc-arr"></i></span>
@@ -233,6 +252,44 @@
           <div class="cl-head"><b>剪贴板</b><span id="clCount">0 条</span></div>
           <div class="cl-list" id="clList"></div>
           <div class="nt-tip" id="clTip">复制任何文本后自动出现在这里；保留最近 8 小时，过期自动清理 · 点击条目复制 · 右键删除/清空</div>
+        </section>
+
+        <!-- 快捷便签 / 置顶备忘 -->
+        <section class="view" id="v-note">
+          <div class="cl-head"><b>便签</b><span id="noteCount">0 条</span></div>
+          <div class="note-compose">
+            <textarea id="noteInput" rows="2" placeholder="随手记一条，回车保存…"></textarea>
+            <div class="note-actions">
+              <button type="button" class="note-btn ghost" id="notePaste" data-tip="读取剪贴板">从剪贴板</button>
+              <button type="button" class="note-btn" id="noteAdd">保存</button>
+            </div>
+          </div>
+          <div class="cl-list" id="noteList"></div>
+          <div class="nt-tip">点击「置顶」把备忘显示在胶囊待机位 · 点击复制写回剪贴板 · 最多保留 30 条</div>
+        </section>
+
+        <!-- 番茄钟 / 倒计时 -->
+        <section class="view" id="v-timer">
+          <div class="pomo-seg" id="pomoSeg">
+            <button type="button" class="pomo-tab on" data-mode="focus">专注</button>
+            <button type="button" class="pomo-tab" data-mode="short">短休</button>
+            <button type="button" class="pomo-tab" data-mode="long">长休</button>
+          </div>
+          <div class="pomo-ring">
+            <svg viewBox="0 0 200 200" aria-hidden="true">
+              <circle class="pomo-track" cx="100" cy="100" r="86"></circle>
+              <circle class="pomo-fg" id="pomoArc" cx="100" cy="100" r="86"></circle>
+            </svg>
+            <div class="pomo-center">
+              <div class="pomo-time" id="pomoTime">25:00</div>
+              <div class="pomo-sub" id="pomoSub">准备开始</div>
+            </div>
+          </div>
+          <div class="pomo-ctrl">
+            <button type="button" class="pomo-reset" id="pomoReset" data-tip="重置">重置</button>
+            <button type="button" class="pomo-go" id="pomoGo">开始</button>
+          </div>
+          <div class="pomo-foot"><span id="pomoDone">今日完成 0 次</span><span id="pomoCycle">专注 25 分钟</span></div>
         </section>
 
       </main>
@@ -263,6 +320,20 @@
               <i data-c="#f4e9ec" style="background:#f4e9ec" data-tip="樱粉"></i>
               <i data-c="#e8f0f8" style="background:#e8f0f8" data-tip="雾蓝"></i>
               <i data-c="#eef3e6" style="background:#eef3e6" data-tip="苔白"></i>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>悬停胶囊滚轮调节</b><small>指针停在胶囊上滚动＝音量，按住 Shift 滚动＝亮度，弹出 iOS 式进度反馈条</small></div>
+              <span class="set-sw" data-set="wheelTune"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>长按胶囊快捷开关</b><small>按住胶囊 0.5 秒弹出勿扰 / 静音 / Wi-Fi / 蓝牙快捷面板</small></div>
+              <span class="set-sw" data-set="longPressMenu"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>滚轮默认目标</b><small>与 Shift 组合相反；亮度需显示器支持 DDC/CI（部分台式机不支持）</small></div>
+              <select class="set-sel" data-setstr="wheelDefault">
+                <option value="volume">音量</option><option value="brightness">亮度</option>
+              </select>
             </div>
             <div class="set-row">
               <div class="set-info"><b>待机显示 · 时间</b><small>默认全部关闭：空胶囊只显示指示（图标在左、红/橙点/音浪在右）；开启任一项后左侧才显示内容，通知布局回到图标组带角点</small></div>
@@ -310,6 +381,14 @@
               <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
               <span class="set-sw" data-set="views.weather"></span>
             </div>
+            <div class="set-row">
+              <div class="set-info"><b>恶劣天气预警</b><small>雷雨 / 大暴雨 / 大雪 / 大风时主动弹胶囊提醒（每天最多一次）</small></div>
+              <span class="set-sw" data-set="weatherAlert"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>节假日彩蛋</b><small>法定假日与特别日子首次打开时弹一次轻祝福（不响铃、不亮红点）</small></div>
+              <span class="set-sw" data-set="holidayEgg"></span>
+            </div>
           </div>
         </details>
 
@@ -321,7 +400,7 @@
               <span class="set-sw" data-set="views.calendar"></span>
             </div>
             <div class="set-row">
-              <div class="set-info"><b>日程数据</b><small>清空全部日期的日程记录</small></div>
+              <div class="set-info"><b>日程数据</b><small>清空全部日期的日程记录（历史日程自动保留 7 天）</small></div>
               <button class="set-clear" data-clear="sched">清空</button>
             </div>
           </div>
@@ -364,7 +443,7 @@
               <button class="set-key" id="wxHotkeyBtn" type="button">Ctrl+Alt+W</button>
             </div>
             <div class="set-row">
-              <div class="set-info"><b>通知数据</b><small>清空全部已记录的通知</small></div>
+              <div class="set-info"><b>通知数据</b><small>清空全部已记录的通知（消息 / 蓝牙 / 其他自动保留 7 天）</small></div>
               <button class="set-clear" data-clear="nt">清空</button>
             </div>
           </div>
@@ -376,6 +455,10 @@
             <div class="set-row">
               <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
               <span class="set-sw" data-set="views.audio"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>面板主色随封面渐变</b><small>从专辑封面提取主色，作为展开面板顶部氛围光（不影响文字对比度）</small></div>
+              <span class="set-sw" data-set="coverGlow"></span>
             </div>
           </div>
         </details>
@@ -404,6 +487,27 @@
             <div class="set-row">
               <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
               <span class="set-sw" data-set="views.sys"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>下载进度悬浮</b><small>浏览器下载时在胶囊右端显示进度环，监控视图显示文件名与速率</small></div>
+              <span class="set-sw" data-set="downloadFloat"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>磁盘 / 温度阈值告警</b><small>磁盘剩余不足或 CPU 温度过高时弹胶囊提醒（无传感器时自动跳过温度项）</small></div>
+              <span class="set-sw" data-set="diskTempAlert"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>磁盘占用告警阈值</b><small>任一盘符占用超过该值提醒一次，30 分钟内不重复</small></div>
+              <select class="set-sel" data-setnum="diskAlertPct">
+                <option value="85">85%</option><option value="90">90%</option><option value="95">95%</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>CPU 温度告警阈值</b><small>ACPI 热区最高温超过该值提醒一次，30 分钟内不重复</small></div>
+              <select class="set-sel" data-setnum="tempAlertC">
+                <option value="70">70°C</option><option value="75">75°C</option>
+                <option value="80">80°C</option><option value="85">85°C</option>
+              </select>
             </div>
           </div>
         </details>
@@ -488,10 +592,69 @@
           </div>
         </details>
 
+        <details class="set-tree">
+          <summary>便签</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.note"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>胶囊显示置顶备忘</b><small>置顶一条便签后，胶囊待机位显示其简短内容（与「待机显示」互斥，眼睛优先）</small></div>
+              <span class="set-sw" data-set="capNote"></span>
+            </div>
+          </div>
+        </details>
+
+        <details class="set-tree">
+          <summary>番茄钟</summary>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-info"><b>在分页轮播中显示</b><small>关闭后从分页轮播中隐藏</small></div>
+              <span class="set-sw" data-set="views.timer"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>胶囊显示倒计时</b><small>计时进行中在胶囊待机位显示剩余时间（与「待机显示」互斥，眼睛优先）</small></div>
+              <span class="set-sw" data-set="capPomodoro"></span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>专注时长</b><small>自定义 1–240 分钟（默认 25）</small></div>
+              <span class="set-stepper" data-for="pomodoroMin">
+                <button type="button" class="set-step" data-step="-5" title="减 5 分钟">−</button>
+                <input class="set-inp" type="number" inputmode="numeric" data-setnum="pomodoroMin" min="1" max="240" step="1" />
+                <button type="button" class="set-step" data-step="5" title="加 5 分钟">+</button>
+                <em>分钟</em>
+              </span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>短休时长</b><small>自定义 1–60 分钟（默认 5）</small></div>
+              <span class="set-stepper" data-for="pomodoroShort">
+                <button type="button" class="set-step" data-step="-1" title="减 1 分钟">−</button>
+                <input class="set-inp" type="number" inputmode="numeric" data-setnum="pomodoroShort" min="1" max="60" step="1" />
+                <button type="button" class="set-step" data-step="1" title="加 1 分钟">+</button>
+                <em>分钟</em>
+              </span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>长休时长</b><small>自定义 1–120 分钟（默认 15）</small></div>
+              <span class="set-stepper" data-for="pomodoroLong">
+                <button type="button" class="set-step" data-step="-5" title="减 5 分钟">−</button>
+                <input class="set-inp" type="number" inputmode="numeric" data-setnum="pomodoroLong" min="1" max="120" step="1" />
+                <button type="button" class="set-step" data-step="5" title="加 5 分钟">+</button>
+                <em>分钟</em>
+              </span>
+            </div>
+            <div class="set-row">
+              <div class="set-info"><b>结束自动进入休息</b><small>专注完成后自动切到短休（每 4 次专注切长休）</small></div>
+              <span class="set-sw" data-set="pomodoroAuto"></span>
+            </div>
+          </div>
+        </details>
+
         <details class="set-tree" open>
           <summary>关于</summary>
           <div class="set-card">
-            <div class="set-row"><div class="set-info"><b>墨岩灵动岛</b><small id="setVersion">v0.1.0</small></div></div>
+            <div class="set-row"><div class="set-info"><b>墨岩灵动岛</b><small id="setVersion">v0.2.0</small></div></div>
             <div class="set-ch" id="setChannels"></div>
           </div>
         </details>
@@ -499,6 +662,6 @@
     </div>
 
   </div>
-  <script src="app.js?v=210"></script>
+  <script src="app.js?v=224"></script>
 </body>
 </html>

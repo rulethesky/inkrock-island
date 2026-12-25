@@ -1,6 +1,6 @@
 [package]
 name = "inkrock-island"
-version = "0.1.0"
+version = "0.2.0"
 description = "墨岩灵动岛 · Windows 桌面常驻小组件"
 edition = "2021"
 
@@ -25,6 +25,7 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input",
     "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Devices_Display",
     "Win32_System_IO",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
@@ -55,8 +56,10 @@ features = [
     "UI_Shell", 
     "Win32_UI_Shell",
     "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_Storage_FileSystem",
     "Win32_System_EventLog",
+    "Win32_System_Wmi",
     "Data_Xml_Dom",
     "Media_Control",
     "Foundation",

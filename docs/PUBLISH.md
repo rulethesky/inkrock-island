@@ -137,9 +137,10 @@ gh release create v0.1.0 "dist/InkRock-Island-v0.1.0-win-x64.zip" \
 |---|---|
 | `src-tauri/Cargo.toml` | `version = "0.2.0"` |
 | `src-tauri/tauri.conf.json` | `"version": "0.2.0"` |
-| `src-tauri/src/main.rs` | `channel_status` 里的 `version: "0.1.0"`（设置 → 关于显示用，硬编码，别漏） |
+| `src-tauri/src/main.rs` | `channel_status` 里的 `version: "0.2.0"`（设置 → 关于实际显示的值，硬编码，别漏） |
+| `ui/index.html` | 关于块 `<small id="setVersion">v0.2.0</small>`（启动前占位，运行时会被 `channel_status` 覆盖，两处都要改） |
 | `ui/index.html` | `style.css?v=NN` 递增（仅 CSS 缓存键，跟功能改动走，与发版号无关） |
-| `README.md` | 徽章 `version-v0.2.0`、快速开始里的 zip 文件名 |
+| `README.md` | 徽章 `version-v0.2.0`、快速开始里的 zip 文件名、目录树里的 release-notes 文件名 |
 
 ### 3.2 构建并打包
 
@@ -189,7 +190,8 @@ gh release create v0.2.0 "dist/InkRock-Island-v0.2.0-win-x64.zip" --title "v0.2.
 |---|---|---|
 | `src-tauri/Cargo.toml` | `version` | exe 文件版本、cargo 元数据 |
 | `src-tauri/tauri.conf.json` | `version` | Tauri 应用版本 |
-| `ui/index.html` | 关于块 `v0.1.0` | 设置页「关于」显示 |
+| `src-tauri/src/main.rs` | `channel_status` 的 `version` | 设置页「关于」**实际**显示（运行时前端用 `s.version` 覆盖） |
+| `ui/index.html` | 关于块 `v0.2.0` | 启动前占位值，也必须同步改 |
 | `ui/index.html` | `style.css?v=NN` | 仅 CSS 缓存键，每次改 UI 递增 |
 | `README.md` | 徽章、下载文件名 | 文档展示 |
 | 发布包名 | `InkRock-Island-vX.Y.Z-win-x64.zip` | Release 资产名 |

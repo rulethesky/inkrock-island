@@ -476,3 +476,153 @@ fn kill_process_inner(pid: u32) -> Result<String, String> {
         }
     }
 }
+
+/* ============ 磁盘占用 / CPU 温度（监控告警数据源） ============ */
+#[derive(Serialize, Clone)]
+pub struct DiskStat {
+    pub name: String,
+    pub used_gb: f64,
+    pub total_gb: f64,
+    pub percent: f64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct DiskTempStat {
+    pub disks: Vec<DiskStat>,
+    pub temp_c: Option<f64>, // 部分台式机/虚拟机无 ACPI 热区传感器 → None
+}
+
+/// 温度结果缓存：(采样时刻, 结果)。传感器存在 → 60s 复用；无传感器 → 5 分钟不重试。
+/// 旧实现每次调用都 spawn 一个 PowerShell 做 CIM 查询（单进程常驻 ~110MB），
+/// 而前端曾每秒调一次 → 每秒拉起一个 110MB 进程；改为原生 WMI 直查 + 缓存。
+static TEMP_CACHE: Mutex<Option<(Instant, Option<f64>)>> = Mutex::new(None);
+const TEMP_TTL_OK: u64 = 30;
+const TEMP_TTL_NONE: u64 = 300;
+
+/// 原生 WMI（ROOT\WMI → MSAcpi_ThermostableZone）读 ACPI 热区最高温，单位 0.1K。
+/// 不拉起外部进程；无传感器/无权限时返回 None。
+fn read_cpu_temp_wmi() -> Option<f64> {
+    use windows::core::{w, BSTR, PCWSTR, VARIANT};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE,
+    };
+    use windows::Win32::System::Wmi::{
+        IWbemClassObject, IWbemLocator, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let loc: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+        let svc = loc
+            .ConnectServer(
+                &BSTR::from("ROOT\\WMI"),
+                &BSTR::new(),
+                &BSTR::new(),
+                &BSTR::new(),
+                0,
+                &BSTR::new(),
+                None,
+            )
+            .ok()?;
+        let _ = CoSetProxyBlanket(
+            &svc,
+            0,
+            0,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_DEFAULT,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        );
+        let en = svc
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT CurrentTemperature FROM MSAcpi_ThermostableZone"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .ok()?;
+        let mut max: Option<f64> = None;
+        loop {
+            let mut objs: [Option<IWbemClassObject>; 1] = [None];
+            let mut ret = 0u32;
+            let _ = en.Next(WBEM_INFINITE, &mut objs, &mut ret);
+            if ret == 0 {
+                break;
+            }
+            for o in objs.into_iter().flatten() {
+                let mut v = VARIANT::default();
+                if o.Get(w!("CurrentTemperature"), 0, &mut v, None, None).is_ok() {
+                    if let Ok(k) = i32::try_from(&v) {
+                        if k > 0 {
+                            let c = k as f64 / 10.0 - 273.15;
+                            if c > 0.0 && c < 130.0 {
+                                max = Some(max.map_or(c, |m| m.max(c)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        max.map(|c| (c * 10.0).round() / 10.0)
+    }
+}
+
+fn read_cpu_temp() -> Option<f64> {
+    {
+        let g = TEMP_CACHE.lock().unwrap();
+        if let Some((at, v)) = *g {
+            let ttl = if v.is_some() { TEMP_TTL_OK } else { TEMP_TTL_NONE };
+            if at.elapsed().as_secs() < ttl {
+                return v;
+            }
+        }
+    }
+    let v = read_cpu_temp_wmi();
+    *TEMP_CACHE.lock().unwrap() = Some((Instant::now(), v));
+    v
+}
+
+fn disk_temp_stat_inner() -> DiskTempStat {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDriveStringsW};
+    let mut disks = Vec::new();
+    unsafe {
+        let mut buf = [0u16; 256];
+        let n = GetLogicalDriveStringsW(Some(&mut buf));
+        if n > 0 && (n as usize) <= buf.len() {
+            for part in buf[..n as usize].split(|&c| c == 0) {
+                if part.is_empty() { continue; }
+                let path = PCWSTR(part.as_ptr());
+                let mut free = 0u64;
+                let mut total = 0u64;
+                let mut total_free = 0u64;
+                if GetDiskFreeSpaceExW(path, Some(&mut free), Some(&mut total), Some(&mut total_free)).is_ok() && total > 0 {
+                    let used = total.saturating_sub(total_free);
+                    let name = String::from_utf16_lossy(part).trim_end_matches('\\').to_string();
+                    disks.push(DiskStat {
+                        name,
+                        used_gb: (used as f64 / 1073741824.0 * 10.0).round() / 10.0,
+                        total_gb: (total as f64 / 1073741824.0 * 10.0).round() / 10.0,
+                        percent: (used as f64 * 1000.0 / total as f64).round() / 10.0,
+                    });
+                }
+            }
+        }
+    }
+    DiskTempStat { disks, temp_c: read_cpu_temp() }
+}
+
+/// 异步 + 2.5s 超时兜底：WMI 偶发挂起时不阻塞 IPC 通道
+#[tauri::command]
+pub async fn disk_temp_stat() -> DiskTempStat {
+    let (tx, rx) = tokio::sync::oneshot::channel::<DiskTempStat>();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = tx.send(disk_temp_stat_inner());
+    });
+    match tokio::time::timeout(std::time::Duration::from_millis(2500), rx).await {
+        Ok(Ok(v)) => v,
+        _ => DiskTempStat { disks: Vec::new(), temp_c: None },
+    }
+}

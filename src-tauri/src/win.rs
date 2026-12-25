@@ -518,6 +518,40 @@ pub fn anim_hot_rect(
     suppress_dwm_border(hwnd);
 }
 
+/// 仅扩大窗口 rgn 包络以容纳临时浮层（滚轮反馈条等），不触碰 HOT_CSS 命中判定。
+/// 浮层消失后由前端 reportHotCapsuleLayout / navBarRgnReport 收回静态轮廓。
+#[tauri::command]
+pub fn grow_rgn(x: f64, y: f64, w: f64, h: f64) {
+    let Some(hwnd) = hwnd() else { return };
+    let scale = dpi_scale(hwnd);
+    let mut wr = RECT::default();
+    let (max_w, max_h) = unsafe {
+        if GetWindowRect(hwnd, &mut wr).is_ok() {
+            ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1))
+        } else {
+            (1080, 1520)
+        }
+    };
+    let tl = ((x * scale).floor() as i32).clamp(0, max_w - 2);
+    let tt = ((y * scale).floor() as i32).clamp(0, max_h - 2);
+    let tr = (((x + w) * scale).ceil() as i32).clamp(tl + 1, max_w);
+    let tb = (((y + h) * scale).ceil() as i32).clamp(tt + 1, max_h);
+    let cur = *RGN_STATE.lock().unwrap();
+    let (l, t, r, b) = match cur {
+        Some(c) => (tl.min(c.l), tt.min(c.t), tr.max(c.r), tb.max(c.b)),
+        None => (tl, tt, tr, tb),
+    };
+    let env = RgnBox {
+        l: l.clamp(0, max_w - 2),
+        t: t.clamp(0, max_h - 2),
+        r: r.clamp(l + 1, max_w),
+        b: b.clamp(t + 1, max_h),
+        rad: 0,
+    };
+    let _ = set_rgn_box(hwnd, env);
+    suppress_dwm_border(hwnd);
+}
+
 /// 强制重绘（透明分层窗口"隐身"防线）：
 /// 仅 RedrawWindow 全量子窗口同步重绘，【不做 SWP_FRAMECHANGED】——
 /// FRAMECHANGED 会强制 DWM 重建合成链，新表面裸露白底一瞬，本身就是
@@ -635,7 +669,7 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
                     // 收回兑底：rgn 裁剪下窗口在热区外对系统“不存在”，
                     // 鼠标移出后 Chromium 收不到任何事件（mouseleave 不触发），
                     // 前端只剩 8s idle 兑底——“收回反应慢”的根因。
-                    // 面板态（热区高 > 100 CSS px ≠ 胶囊 34px）+ 光标在热区外
+                    // 面板态（热区高 > 100 CSS px ≠ 胶囊 30px）+ 光标在热区外
                     // 持续 450ms（左键按住 = 滚动条拖拽/拖面板，暂停计时）
                     // → emit force-collapse 让前端立即收回。
                     // 【唯一收回判定源】（450ms：JS mouseleave 路径删除后的
@@ -769,6 +803,22 @@ pub fn set_hot_rect(x: f64, y: f64, w: f64, h: f64) {
 #[tauri::command]
 pub fn dbg_ping(tag: String) {
     eprintln!("[inkrock] ping: {tag}");
+    // 形态诊断日志（只记状态转换 tag，不含通知正文）：复现「白/浅灰横条」时
+    // 看 %TEMP%\inkrock-shape.log 即可定位是哪条路径漏清 stageon/裁剪
+    use std::io::Write;
+    if let Ok(dir) = std::env::var("TEMP") {
+        let p = std::path::Path::new(&dir).join("inkrock-shape.log");
+        if let Ok(m) = std::fs::metadata(&p) {
+            if m.len() > 256 * 1024 { let _ = std::fs::remove_file(&p); }
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let _ = writeln!(f, "{ms} {tag}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -965,6 +1015,11 @@ unsafe extern "system" fn island_subclass_proc(
         msg,
         WM_ACTIVATE | WM_NCACTIVATE | WM_STYLECHANGED | WM_THEMECHANGED | WM_DWMCOMPOSITIONCHANGED
     ) {
+        // 先压属性再让默认过程处理：激活时 DefWindowProc/系统会按"非客户区可渲染"
+        // 补画激活态标题栏带（浅蓝 180,218,255，见 suppress_dwm_border 注释），
+        // NCRENDERING_POLICY=DISABLED 先行才压得住；DefSubclassProc 之后再补压一次，
+        // 覆盖本消息内可能被系统打回的属性值。
+        suppress_dwm_border(h);
         let r = unsafe { DefSubclassProc(h, msg, w, l) };
         suppress_dwm_border(h);
         // 激活/失活都会让 DWM 重画 1px 框架高光边；失活后残留需 RDW_FRAME 重绘清掉
@@ -1019,7 +1074,9 @@ pub fn suppress_dwm_border(h: HWND) {
     unsafe {
         use windows::Win32::Graphics::Dwm::{
             DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
-            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+            DWMWA_NCRENDERING_POLICY, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMNCRENDERINGPOLICY, DWMWCP_DONOTROUND,
+            DWMNCRP_DISABLED,
         };
         let none: u32 = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
@@ -1041,6 +1098,21 @@ pub fn suppress_dwm_border(h: HWND) {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             std::ptr::addr_of!(dark).cast(),
             std::mem::size_of::<u32>() as u32,
+        );
+        // 【2026-12-25 输入框激活顶角闪浅蓝白边】窗口被激活（点日历输入框 →
+        // set_input_mode(true) 摘 NOACTIVATE + SetForegroundWindow）时，DWM 会在
+        // 窗口表面之下补画一条激活态浅蓝标题栏带（实测像素 (180,218,255) /
+        // 右角 (207,238,255)）。面板体盖住了它，但 rgn 为了给 CSS 圆角抗锯齿留
+        // 余量外扩了 RGN_PAD(4 物理 px)，圆角外侧那圈透明环会把它露出来 = 顶角
+        // 左右白/浅蓝弧线（老曹截图实证：弧宽 1~4 物理 px，只在顶部标题栏高度内）。
+        // DWMWA_BORDER_COLOR=NONE 只管 1px 边框，管不住这块标题栏；把非客户区渲染
+        // 整个关掉（DWMNCRP_DISABLED：DWM 只画客户区）才是对应开关。
+        let nc_policy = DWMNCRENDERINGPOLICY(DWMNCRP_DISABLED.0);
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_NCRENDERING_POLICY,
+            std::ptr::addr_of!(nc_policy).cast(),
+            std::mem::size_of::<DWMNCRENDERINGPOLICY>() as u32,
         );
     }
     BUSY.store(false, Ordering::SeqCst);
@@ -1179,6 +1251,67 @@ pub fn volume_key(action: String) {
     };
     unsafe {
         SendInput(&[press, release], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// 悬停胶囊滚轮调音量：Core Audio 主音量，delta=+1/-1 为 5% 步进，
+/// delta=0 只读当前百分比。返回 None 表示系统无默认音频输出设备。
+#[tauri::command]
+pub fn audio_level(delta: i32) -> Option<u32> {
+    use windows::Win32::Media::Audio::{
+        eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, CLSCTX_ALL};
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let inited = hr.is_ok();
+        let enumr: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let dev = enumr.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
+        let cur = vol.GetMasterVolumeLevelScalar().ok()?;
+        let mut next = cur;
+        if delta != 0 {
+            next = (cur + delta as f32 * 0.05).clamp(0.0, 1.0);
+            if vol.SetMasterVolumeLevelScalar(next, std::ptr::null()).is_err() {
+                if inited { CoUninitialize(); }
+                return None;
+            }
+            next = vol.GetMasterVolumeLevelScalar().unwrap_or(next);
+        }
+        if inited { CoUninitialize(); }
+        Some((next * 100.0).round() as u32)
+    }
+}
+
+/// 悬停胶囊滚轮调亮度：主显示器 DDC/CI 亮度，delta=+1/-1 步进 5%，
+/// delta=0 只读当前百分比。台式机/不支持 DDC 的显示器返回 None，前端优雅降级。
+#[tauri::command]
+pub fn brightness_step(delta: i32) -> Option<u32> {
+    use windows::Win32::Devices::Display::{
+        DestroyPhysicalMonitors, GetMonitorBrightness, GetPhysicalMonitorsFromHMONITOR,
+        SetMonitorBrightness, PHYSICAL_MONITOR,
+    };
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd()?, MONITOR_DEFAULTTOPRIMARY);
+        let mut arr = [PHYSICAL_MONITOR::default(); 1];
+        let _ = GetPhysicalMonitorsFromHMONITOR(hmon, &mut arr);
+        let hpm = arr[0].hPhysicalMonitor; // packed struct：先拷值再取引用，避免未对齐 UB
+        if hpm.is_invalid() { return None; }
+        let mut min = 0u32;
+        let mut cur = 0u32;
+        let mut max = 0u32;
+        if GetMonitorBrightness(hpm, &mut min, &mut cur, &mut max) == 0 {
+            let _ = DestroyPhysicalMonitors(&mut arr);
+            return None;
+        }
+        let step = ((max.saturating_sub(min)) / 20).max(1);
+        let next = (cur as i64 + delta as i64 * step as i64).clamp(min as i64, max as i64) as u32;
+        let ok = if delta == 0 { true } else { SetMonitorBrightness(hpm, next) != 0 };
+        let pct = if max > min { (next - min) * 100 / (max - min) } else { 100 };
+        let _ = DestroyPhysicalMonitors(&mut arr);
+        if ok { Some(pct) } else { None }
     }
 }
 

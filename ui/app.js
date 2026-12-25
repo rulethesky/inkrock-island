@@ -69,6 +69,8 @@ const VIEWS = [
   { id: "v-battery", key: "battery", name: "设备" },
   { id: "v-sys", key: "sys", name: "监控" },
   { id: "v-clip", key: "clip", name: "剪贴板" },
+  { id: "v-timer", key: "timer", name: "番茄钟" },
+  { id: "v-note", key: "note", name: "便签" },
 ];
 /* 设置已独立为覆盖层（setOverlay：面板头齿轮 / 右键菜单呼入），不再占轮播视图位 */
 /* 视图导航小图标（线性 24 网格 / stroke=currentColor，随主题自动换色） */
@@ -80,6 +82,8 @@ const VIEW_ICONS = {
   battery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="7.4" width="16.4" height="9.2" rx="2.8"/><path d="M21.4 10.4v3.2"/><rect x="5.2" y="10" width="6.8" height="4" rx="1.1" fill="currentColor" stroke="none"/></svg>',
   sys: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.4" width="18" height="12.8" rx="3"/><path d="M7 11.2h2.1l1.6-3.1 2.2 5.8 1.5-2.7H17"/><path d="M12 17.2v3.2M8.6 20.4h6.8"/></svg>',
   clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.6H8a3 3 0 0 0-3 3v10.2a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V7.6a3 3 0 0 0-3-3h-1"/><rect x="9" y="2.6" width="6" height="4" rx="1.6"/><path d="M8.6 11.6h6.8M8.6 15.4h4.4"/></svg>',
+  timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13.2" r="7.6"/><path d="M12 9.2v4.2l2.8 1.8M9.4 2.8h5.2M12 2.8v2.8"/></svg>',
+  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.4h8.4L19 8v11.4a1.2 1.2 0 0 1-1.2 1.2H6.2A1.2 1.2 0 0 1 5 19.4V4.6A1.2 1.2 0 0 1 6.2 3.4z"/><path d="M14 3.4V8h5M8.4 12h7M8.4 15.6h4.8"/></svg>',
 };
 let viewIdx = 0;
 let expanded = false;
@@ -95,7 +99,10 @@ const SET_KEY = "inkrock.settings";
 const SET_DEFAULT = { notifyPopup: true, hoverExpand: true, altDodge: true, btRemind: true, btLowBat: true, notifListen: true, wxMonitor: true, clipHistory: true, hotkey: true, autostart: false, soundOn: true,
   capNotifySec: 4, capTime: false, capDate: false, capWeather: false, capEyes: false, theme: "dark", customColor: "#1f2430", gestureSpeed: 0.55,
   healthWater: true, healthStand: true, healthWaterMin: 45, healthStandMin: 60, gestureDrag: true, gestureCopy: true,
-  views: { weather: true, calendar: true, notify: true, audio: true, battery: true, sys: true, clip: true } };
+  capPomodoro: false, pomodoroMin: 25, pomodoroShort: 5, pomodoroLong: 15, pomodoroAuto: true, wheelTune: true, wheelDefault: "volume", capNote: false,
+  diskTempAlert: true, diskAlertPct: 90, tempAlertC: 80, downloadFloat: true, longPressMenu: true, coverGlow: true,
+  weatherAlert: true, holidayEgg: true,
+  views: { weather: true, calendar: true, notify: true, audio: true, battery: true, sys: true, clip: true, timer: true, note: true } };
 let settings = { ...SET_DEFAULT };
 try { settings = { ...SET_DEFAULT, ...(JSON.parse(localStorage.getItem(SET_KEY)) || {}) }; } catch { }
 delete settings.capIdle; // v203：待机内容改独立开关（capTime/capDate/capWeather/capEyes），旧单选字段废弃
@@ -222,14 +229,18 @@ function applyCustomTheme(hex) {
   if (sw) sw.hidden = false;
   if (inp && inp.value.toLowerCase() !== String(hex).toLowerCase()) inp.value = hex;
   if (sw) [...sw.children].forEach((n) => n.classList.toggle("on", n.dataset.c.toLowerCase() === String(hex).toLowerCase()));
+  // 返回 CSS 实际采用的 --island-bg（中间调底色会被推亮/压暗以满足对比度），
+  // 供 set_backdrop 同步 GDI 擦除刷——避免首帧露出与 CSS 不同的原始色（黑↔主题色跳变）
+  const m = String(vars["--island-bg"]).match(/\d+/g) || [];
+  return m.length >= 3 ? "#" + m.slice(0, 3).map((v) => (+v).toString(16).padStart(2, "0")).join("") : hex;
 }
 function applyTheme() {
   const t = ["light", "acrylic", "liquid", "custom"].includes(settings.theme) ? settings.theme : "dark";
   document.documentElement.dataset.theme = t;
   if (t === "custom") {
     const hex = settings.customColor || "#1f2430";
-    applyCustomTheme(hex);
-    invoke("set_backdrop", { theme: t, color: hex }).catch(() => {});
+    const actual = applyCustomTheme(hex);
+    invoke("set_backdrop", { theme: t, color: actual }).catch(() => {});
   } else {
     const row = $("setCustomRow"), sw = $("setSwatches");
     if (row) row.hidden = true;
@@ -269,7 +280,15 @@ function setApply(k) {
   // 触控板三指手势：开关 / 速度同步到 Raw Input 线程（关闭时看门狗会释放按住的左键）
   if (k === "gestureDrag" || k === "gestureCopy" || k === "gestureSpeed") pushGestureCfg();
   if (k === "theme") applyTheme();
-  if (k === "capTime" || k === "capDate" || k === "capWeather" || k === "capEyes") { renderCapClock(); scheduleClock(); }
+  if (k === "capTime" || k === "capDate" || k === "capWeather" || k === "capEyes" || k === "capPomodoro" || k === "capNote") { renderCapClock(); scheduleClock(); }
+  if (k === "pomodoroMin" || k === "pomodoroShort" || k === "pomodoroLong") {
+    // 只重置对应模式的计时（改短休不该打断正在跑的专注）
+    const m = k === "pomodoroMin" ? "focus" : k === "pomodoroShort" ? "short" : "long";
+    if (pomo.mode === m) pomoSetMode(m, true); else pomoRender();
+  }
+  if (k === "downloadFloat" && !setOn(k)) { island.classList.remove("dl-active"); $("capDl").hidden = true; $("sysDl").hidden = true; syncCapsuleLayoutIfIdle(); }
+  if (k === "longPressMenu" && !setOn(k)) longMenuClose();
+  if (k === "coverGlow") { if (setOn(k)) coverGlowUpdate(audioCoverData); else coverGlowClear(); }
   // 关闭 IM 未读监听：清掉存量 IM 未读态与红点（否则 wxWx/wxQq 残留会把红点一直挂着）
   if (k === "wxMonitor" && !setOn(k)) clearImUnread();
 }
@@ -285,6 +304,10 @@ function renderSettings() {
     }
     const v = String(setNum(sel.dataset.setnum, +(sel.options[0] && sel.options[0].value) || 30));
     if (sel.value !== v) sel.value = v;
+  });
+  document.querySelectorAll(".set-inp").forEach((inp) => {
+    const v = String(setNum(inp.dataset.setnum, +(inp.min || 1)));
+    if (document.activeElement !== inp && inp.value !== v) inp.value = v;
   });
   const ch = $("clipCountHint");
   if (ch) ch.textContent = `${clipItems.length} 条记录`;
@@ -463,6 +486,42 @@ function closeSettings() {
 $("setBtn").addEventListener("click", (e) => { e.stopPropagation(); openSettings(); });
 $("setBack").addEventListener("click", closeSettings);
 
+/* 设置页数字输入（番茄钟自定义时长）：输入回车/失焦时夹紧区间 → 写 settings → setApply；
+   −/+ 步进按钮复用同一套逻辑。非法/空值回落到当前设置值 */
+function applyNumSetting(inp) {
+  const k = inp.dataset.setnum;
+  if (!k) return;
+  const lo = +inp.min || 1, hi = +inp.max || 999;
+  // 空串/非数字 → 回落到当前设置值（+"" 会变成 0 被夹到下限，必须单独判）
+  let v = inp.value.trim() === "" ? NaN : Math.round(+inp.value);
+  if (!Number.isFinite(v)) v = +setNum(k, lo);
+  v = Math.max(lo, Math.min(hi, v));
+  inp.value = v;
+  settings[k] = v;
+  setSave();
+  setApply(k);
+  renderSettings();
+  invoke("dbg_ping", { tag: `set ${k}=${v}` });
+}
+function bindNumInputs() {
+  document.querySelectorAll(".set-inp").forEach((inp) => {
+    if (inp._bound) return;
+    inp._bound = true;
+    inp.addEventListener("change", () => applyNumSetting(inp));
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") inp.blur(); });
+  });
+  document.querySelectorAll(".set-stepper .set-step").forEach((btn) => {
+    if (btn._bound) return;
+    btn._bound = true;
+    btn.addEventListener("click", () => {
+      const inp = btn.parentElement.querySelector(".set-inp");
+      if (!inp) return;
+      const cur = +setNum(inp.dataset.setnum, +(inp.min || 1));
+      inp.value = cur + (+btn.dataset.step || 0);
+      applyNumSetting(inp);
+    });
+  });
+}
 function initSettings() {
   // 开关点击（设置层统一走 toggleSet）
   document.querySelectorAll(".set-sw").forEach((sw) =>
@@ -501,6 +560,7 @@ function initSettings() {
   }).catch(() => {});
   bindSelects();
   initCustomSelects();
+  bindNumInputs();
   // 健康提醒：预览按钮（设置页展开中 → 先收起面板，再由排队器播放胶囊提醒动画）
   $("healthPreview").addEventListener("click", () => {
     healthPending = { kind: "water", preview: true };
@@ -632,6 +692,10 @@ function setHitPad(l, t, r, b) {
 }
 function reportHot() {
   if (Date.now() < hotLockUntil) return; // morph 动画期不上报中间值热区
+  // 小横条态必须走横条盒：胶囊此时 opacity:0 且带 scale(.75,.25)，
+  // getBoundingClientRect 会得到 57x9 的缩放盒，把 rgn 抬到 y=6..15，
+  // 横条（y=0..5）反被裁掉、窗口露出底色块
+  if (island.classList.contains("nav") && !expanded) { navBarRgnReport(); return; }
   setHitPad(0, 0, 0, 0);
   const el = expanded ? panel : capsule;
   const r = el.getBoundingClientRect();
@@ -644,6 +708,9 @@ function reportHot() {
   invoke("set_hot_rect", { x: hx, y: hy, w: hw, h: hh });
 }
 function reportHotCapsuleLayout() {
+  // 横条态下胶囊隐藏，绝不能把窗口 rgn 撑回 85x30 胶囊盒（否则多出的区域
+  // 露出 GDI/舞台底色，即「未从灵动岛打开程序 → 小横条变宽色块」的真根因）
+  if (island.classList.contains("nav") && !expanded) { navBarRgnReport(); return; }
   // 收起时胶囊有 translateX(-50%) scale(.86→1) 的 spring 过渡（480ms），
   // getBoundingClientRect 拿到的是中间缩放的盒 → rgn 会比终态小几像素，
   // 把胶囊边缘裁掉。用 offset 布局盒算终态矩形（宽高不受 transform 影响），
@@ -653,7 +720,7 @@ function reportHotCapsuleLayout() {
   // 漏清都会把后出现的音浪/指示挤出胶囊 → 这里兜底复位，让胶囊按内容重排
   if (!island.classList.contains("notifying") && !island.classList.contains("capshrink")) $("capsule").style.width = "";
   const w = capsule.offsetWidth || 160;
-  const h = capsule.offsetHeight || 34;
+  const h = capsule.offsetHeight || 30;
   const x = Math.round(((window.innerWidth - w) / 2) * 10) / 10;
   const y = capsule.offsetTop;
   invoke("dbg_ping", { tag: `hotCapL ${Math.round(x)},${Math.round(y)} ${w}x${h}` });
@@ -664,9 +731,11 @@ function reportHotCapsuleLayout() {
    弹层/收回/展开/形变期间由各自动画接管，落定时它们会自行重报 */
 function syncCapsuleLayoutIfIdle() {
   if (expanded || morphBusy || Date.now() < hotLockUntil) return;
+  if (island.classList.contains("nav")) return; // 横条态不接受胶囊布局重报
   if (island.classList.contains("notifying") || island.classList.contains("capshrink")) return;
   requestAnimationFrame(() => {
     if (expanded || morphBusy || Date.now() < hotLockUntil) return;
+    if (island.classList.contains("nav")) return;
     if (island.classList.contains("notifying") || island.classList.contains("capshrink")) return;
     reportHotCapsuleLayout();
   });
@@ -706,7 +775,7 @@ function panelRectCss() {
 }
 function capsuleRectCss() {
   const w = capsule.offsetWidth || 160;
-  const h = capsule.offsetHeight || 34;
+  const h = capsule.offsetHeight || 30;
   return { x: Math.round(((window.innerWidth - w) / 2) * 10) / 10, y: capsule.offsetTop, w, h };
 }
 function navBarRectCss() {
@@ -969,6 +1038,7 @@ capsule.addEventListener("mouseenter", () => {
   // 是"点击胶囊偶发白边"的诱因之一）；展开改由舞台层 + 双 rAF 同步首帧
   hoverTimer = setTimeout(() => {
     hoverTimer = null;
+    if (lpDown && Date.now() - lpDown.t < 600) return; // 按住等待长按快捷菜单，不展开面板
     // 通知态悬停：直达对应视图（动画切换）——不再自动标读：
     // 未读亮态保持到你点击卡片跳转或回微信/QQ（明暗一键分明）。
     // 日程提醒态悬停 → 日历视图（不是通知）
@@ -993,6 +1063,7 @@ capsule.addEventListener("mouseenter", () => {
 });
 // 日程提醒态点击胶囊 → 直达日历视图（提醒可交互，不只是看）
 capsule.addEventListener("click", () => {
+  if (lpFired) { lpFired = false; return; } // 长按菜单刚触发，吞掉这次 click 防止展开面板
   if (!island.classList.contains("sched-alert") || expanded) return;
   schedOff();
   showView(1);
@@ -1273,9 +1344,134 @@ function landNavInstant() {
   island.classList.add("nav", "navinstant");
   requestAnimationFrame(() => requestAnimationFrame(() => island.classList.remove("navinstant")));
 }
+/* 形态自愈看门狗：通知弹层/收回途中若被「直接打开程序」引发的未读已读、新通知、
+   失焦等事件打断，stageon 铺底或 clip-path 可能残留。空闲态发现残留即清舞台与
+   裁剪并重报终态热区（v213 起 #stage 与 #capsule/#navBar 同色，残留不再表现为色差）。 */
+function shapeGuard() {
+  if (expanded || morphBusy || clipAnimating || Date.now() < hotLockUntil) return;
+  const bad = island.classList.contains("stageon") || island.classList.contains("capshrink")
+    || (clipActive && !island.classList.contains("nav") && !island.classList.contains("notifying"));
+  if (!bad) return;
+  island.classList.remove("stageon", "capshrink", "morphp", "closing");
+  $("capsule").style.width = "";
+  clearClip();
+  if (island.classList.contains("nav")) navBarRgnReport();
+  else reportHotCapsuleLayout();
+  invoke("dbg_ping", { tag: "shape-guard heal" });
+}
+setInterval(shapeGuard, 1200);
 
 /* 滚轮 / 触控板轮播视图 */
+/* ---------- 悬停胶囊滚轮调音量/亮度（iOS 式悬浮反馈条）---------- */
+const TUNE_VOL_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3.5v6h3L11 19z"/><path d="M15.5 8.8a4.5 4.5 0 0 1 0 6.4M18.3 6.2a8.2 8.2 0 0 1 0 11.6"/></svg>';
+const TUNE_BRI_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.2M12 19v2.2M2.8 12H5M19 12h2.2M5.5 5.5l1.6 1.6M16.9 16.9l1.6 1.6M18.5 5.5l-1.6 1.6M7.1 16.9l-1.6 1.6"/></svg>';
+let tuneTimer = 0;
+function tuneHudShow(kind, pct) {
+  const hud = $("tuneHud");
+  if (!hud) return;
+  $("tuneIco").innerHTML = kind === "brightness" ? TUNE_BRI_ICO : TUNE_VOL_ICO;
+  $("tuneFill").style.width = (pct == null ? 0 : Math.max(0, Math.min(100, pct))) + "%";
+  $("tuneNum").textContent = pct == null ? "不支持" : Math.round(pct) + "%";
+  hud.hidden = false;
+  requestAnimationFrame(() => hud.classList.add("show"));
+  const w = hud.offsetWidth || 148, h = hud.offsetHeight || 32;
+  invoke("grow_rgn", { x: Math.round(((window.innerWidth - w) / 2) * 10) / 10, y: hud.offsetTop, w, h }).catch(() => {});
+  if (tuneTimer) clearTimeout(tuneTimer);
+  tuneTimer = setTimeout(tuneHudHide, 1100);
+}
+function tuneHudHide() {
+  tuneTimer = 0;
+  const hud = $("tuneHud");
+  if (hud) { hud.classList.remove("show"); setTimeout(() => { if (!tuneTimer) hud.hidden = true; }, 200); }
+  if (island.classList.contains("nav")) navBarRgnReport();
+  else if (!expanded && !morphBusy) reportHotCapsuleLayout();
+}
+async function tuneStep(delta, shift) {
+  const kind = (settings.wheelDefault === "brightness") !== !!shift ? "brightness" : "volume";
+  const cmd = kind === "brightness" ? "brightness_step" : "audio_level";
+  try {
+    const pct = await invoke(cmd, { delta });
+    tuneHudShow(kind, typeof pct === "number" ? pct : null);
+  } catch { tuneHudShow(kind, null); }
+}
+/* ---------- 长按胶囊快捷开关（iOS 控制:center 风格 2×2 面板）---------- */
+const LM_ICONS = {
+  dnd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3.5v6h3L11 19z"/><path d="M16 9l5 6M21 9l-5 6"/></svg>',
+  wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8.5a14 14 0 0 1 19 0M5.8 12a9.2 9.2 0 0 1 12.4 0M9.2 15.5a4.4 4.4 0 0 1 5.6 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg>',
+  bt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7.5 17 16.5 12 20.5V3.5l5 4L7 16.5"/></svg>',
+};
+let lpDown = null, lpTimer = 0, lpFired = false, lmOpen = false, lmTimer = 0;
+function longMenuOpen() {
+  lpTimer = 0; lpDown = null; lpFired = true;
+  if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+  const menu = $("longMenu");
+  if (!menu) return;
+  $("lmDndIco").innerHTML = LM_ICONS.dnd;
+  $("lmMuteIco").innerHTML = LM_ICONS.mute;
+  $("lmWifiIco").innerHTML = LM_ICONS.wifi;
+  $("lmBtIco").innerHTML = LM_ICONS.bt;
+  $("lmDndState").classList.toggle("on", !setOn("notifyPopup"));
+  invoke("audio_level", { delta: 0 }).then((v) => {
+    $("lmMuteState").classList.toggle("on", v === 0);
+  }).catch(() => {});
+  lmOpen = true;
+  menu.hidden = false;
+  requestAnimationFrame(() => menu.classList.add("show"));
+  const w = menu.offsetWidth || 168, h = menu.offsetHeight || 134;
+  invoke("grow_rgn", { x: Math.round(((window.innerWidth - w) / 2) * 10) / 10, y: menu.offsetTop, w, h }).catch(() => {});
+  invoke("dbg_ping", { tag: "long-menu open" });
+  if (lmTimer) clearTimeout(lmTimer);
+  lmTimer = setTimeout(longMenuClose, 4500);
+}
+function longMenuClose() {
+  if (!lmOpen) return;
+  lmOpen = false; lpFired = false;
+  if (lmTimer) { clearTimeout(lmTimer); lmTimer = 0; }
+  const menu = $("longMenu");
+  if (menu) { menu.classList.remove("show"); setTimeout(() => { if (!lmOpen) menu.hidden = true; }, 200); }
+  if (island.classList.contains("nav")) navBarRgnReport();
+  else if (!expanded && !morphBusy) reportHotCapsuleLayout();
+}
+capsule.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || !setOn("longPressMenu") || expanded || morphBusy) return;
+  lpDown = { x: e.clientX, y: e.clientY, t: Date.now() };
+  lpTimer = setTimeout(() => { if (lpDown && !dragState) longMenuOpen(); }, 520);
+});
+window.addEventListener("mousemove", (e) => {
+  if (!lpDown) return;
+  if (Math.hypot(e.clientX - lpDown.x, e.clientY - lpDown.y) > 6) {
+    lpDown = null;
+    if (lpTimer) { clearTimeout(lpTimer); lpTimer = 0; }
+  }
+});
+window.addEventListener("mouseup", () => {
+  lpDown = null;
+  if (lpTimer) { clearTimeout(lpTimer); lpTimer = 0; }
+});
+window.addEventListener("mousedown", (e) => {
+  if (lmOpen && e.target && !(e.target.closest && e.target.closest("#longMenu"))) longMenuClose();
+});
+$("longMenu")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".lm-item");
+  if (!btn) return;
+  const act = btn.dataset.act;
+  if (act === "dnd") toggleSet("notifyPopup");
+  else if (act === "mute") invoke("volume_key", { action: "mute" }).catch(() => {});
+  else if (act === "wifi") invoke("open_wifi_settings").catch(() => {});
+  else if (act === "bt") invoke("open_bt_settings").catch(() => {});
+  invoke("dbg_ping", { tag: "long-menu " + act });
+  longMenuClose();
+});
+
 window.addEventListener("wheel", (e) => {
+  // 收起态悬停胶囊滚轮：调音量/亮度（Shift 反向），不触发视图轮播
+  if (!expanded && !setOpen && setOn("wheelTune") && !island.classList.contains("nav")
+      && e.target && e.target.closest && e.target.closest("#capsule") && Math.abs(e.deltaY) > 0) {
+    e.preventDefault();
+    tuneStep(e.deltaY > 0 ? -1 : 1, e.shiftKey);
+    return;
+  }
   if (!expanded || setOpen) return; // 设置层内滚轮只滚动设置内容，不轮播
   // 日历视图的滚轮 = 翻月（#v-calendar 自身监听已处理并 preventDefault）→ 不再轮播视图
   if (e.defaultPrevented || (e.target.closest && e.target.closest("#v-calendar"))) return;
@@ -1365,6 +1561,8 @@ function showView(i, dir = 0) {
   // 切换视图即时到位：不再为高度差播 rgn 轮廓形变（旧版从旧高度逐帧长到新高度，
   // 视觉上就是"新内容从上往下慢慢铺出来"，叠加玻璃材质重绘时更卡）——热区/rgn 一步对齐
   if (!morphBusy) reportHot();
+  // 进入监控视图立即拉一轮数据（轮询已改为仅该视图可见时运行）
+  if (VIEWS[i] && VIEWS[i].key === "sys") { loadSysStat(); loadSysProcs(); loadHostInfo(); loadDiskTemp(); }
 }
 
 /* 视图图标导航：只渲染可见视图（视图开关联动；data-idx 记原索引）。
@@ -1450,6 +1648,49 @@ function wxName(code) {
   return "—";
 }
 
+/* 恶劣天气预警 / 节假日彩蛋（按日去重，不亮红点、彩蛋不响铃） */
+const EGG_KEY = "inkrock.eggs";
+let eggSeen = {};
+try { eggSeen = JSON.parse(localStorage.getItem(EGG_KEY) || "{}"); } catch { }
+function eggMark(k) {
+  const today = new Date().toDateString();
+  if (eggSeen[k] === today) return false;
+  eggSeen[k] = today;
+  localStorage.setItem(EGG_KEY, JSON.stringify(eggSeen));
+  return true;
+}
+function eggToast(title, msg, cls = "system", sound = false) {
+  ntInsert({ app: title, title: msg, body: "", time: Date.now() }, false);
+  if (sound) chime("remind");
+  if (setOn("notifyPopup")) capsuleNotify(title, msg, { cls });
+}
+function weatherAlertCheck(w) {
+  if (!setOn("weatherAlert") || w.mock) return;
+  const c = +w.code, wind = +w.wind || 0;
+  let msg = "";
+  if (c >= 95) msg = "雷雨天气，注意避雨与用电安全";
+  else if (c >= 65 || (c >= 80 && c <= 82)) msg = "强降雨，出门记得带伞";
+  else if (c >= 75 || c === 85 || c === 86) msg = "大雪，注意路面湿滑";
+  else if (wind >= 50) msg = `大风 ${Math.round(wind)} km/h，注意高空坠物`;
+  else if (c === 48) msg = "冻雾，能见度低注意行车安全";
+  if (!msg || !eggMark("wx:" + new Date().toDateString())) return;
+  eggToast("天气预警", msg, "system", true);
+  invoke("dbg_ping", { tag: "weather-alert " + c });
+}
+const EGG_DAYS = { "12-25": "圣诞快乐", "12-24": "平安夜快乐", "02-14": "情人节快乐", "06-01": "儿童节快乐", "11-11": "光棍节快乐" };
+function holidayEggCheck() {
+  if (!setOn("holidayEgg")) return;
+  const now = new Date();
+  const key = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const hol = holidays && holidays[key];
+  const name = (hol && hol.holiday && hol.name) ? hol.name : EGG_DAYS[key];
+  if (!name) return;
+  if (!eggMark("hol:" + now.getFullYear() + "-" + key)) return;
+  const msg = /快乐|夜$/.test(name) ? name : `${name}快乐`;
+  eggToast("墨岩灵动岛", msg, "todo", false);
+  invoke("dbg_ping", { tag: "holiday-egg " + key });
+}
+
 async function loadWeather() {
   try {
     const w = await invoke("get_weather");
@@ -1459,6 +1700,7 @@ async function loadWeather() {
     $("wxMock").hidden = !w.mock;
     wxNow = { temp: w.temp, code: w.code };
     renderCapClock(); // 胶囊默认内容「时间+天气」同步刷新
+    weatherAlertCheck(w);
 
     const hh = new Date().getHours();
     const hrs = (w.hours || []).filter((h) => parseInt(h.time.slice(11, 13), 10) >= hh).slice(0, 6);
@@ -1750,8 +1992,90 @@ async function loadSysStat() {
     marc.style.strokeDashoffset = SYS_RING_LEN * (1 - s.mem_percent / 100);
     marc.classList.toggle("hot", s.mem_percent >= 85);
     $("sysMemDetail").textContent = `内存 ${s.mem_used_gb} / ${s.mem_total_gb} GB`;
+    // 磁盘/温度：可见时 ~2s 节流刷新（Rust 侧温度已缓存 60s，原生 WMI 不再拉外部进程）
+    if (Date.now() - lastDiskTempAt > 2000) loadDiskTemp();
   } catch (e) { /* 保持上次值 */ }
 }
+
+/* 磁盘占用 / CPU 温度监控 + 阈值告警（30 分钟同项去重） */
+const DT_ALERT_TTL = 30 * 60 * 1000;
+let dtAlertAt = {};
+let lastDiskTempAt = 0;
+async function loadDiskTemp(bg = false) {
+  lastDiskTempAt = Date.now();
+  try {
+    const d = await invoke("disk_temp_stat");
+    const box = $("sysDiskTemp");
+    if (!box || !d) return;
+    const pctLimit = +setNum("diskAlertPct", 90);
+    const tempLimit = +setNum("tempAlertC", 80);
+    const rows = (d.disks || []).map((x) => {
+      const hot = x.percent >= pctLimit;
+      return `<div class="sdt-row"><span class="sdt-name">${x.name}</span>`
+        + `<span class="sdt-bar"><i class="${hot ? "hot" : ""}" style="width:${Math.min(100, x.percent)}%"></i></span>`
+        + `<span class="sdt-val">${x.percent.toFixed(0)}% · ${x.used_gb}/${x.total_gb} GB</span></div>`;
+    }).join("");
+    const t = d.temp_c;
+    const tempHot = typeof t === "number" && t >= tempLimit;
+    // 后台告警检查不重建不可见 DOM；面板打开时由进入监控视图立即补渲染
+    if (!bg) box.innerHTML = rows + `<div class="sdt-temp"><span>CPU 温度</span><b class="${tempHot ? "hot" : ""}">${t == null ? "传感器不可用" : t.toFixed(1) + "°C"}</b></div>`;
+    if (!setOn("diskTempAlert")) return;
+    const now = Date.now();
+    for (const x of (d.disks || [])) {
+      if (x.percent < pctLimit) continue;
+      const key = "disk:" + x.name;
+      if (now - (dtAlertAt[key] || 0) < DT_ALERT_TTL) continue;
+      dtAlertAt[key] = now;
+      const msg = `磁盘 ${x.name} 已用 ${x.percent.toFixed(0)}%，请注意清理`;
+      ntInsert({ app: "系统监控", title: msg, body: "", time: now }, false);
+      chime("remind");
+      if (setOn("notifyPopup")) capsuleNotify("系统监控", msg, { cls: "system" });
+      invoke("dbg_ping", { tag: "disk-alert " + x.name });
+    }
+    if (tempHot) {
+      const key = "temp";
+      if (now - (dtAlertAt[key] || 0) >= DT_ALERT_TTL) {
+        dtAlertAt[key] = now;
+        const msg = `CPU 温度 ${t.toFixed(1)}°C，注意散热`;
+        ntInsert({ app: "系统监控", title: msg, body: "", time: now }, false);
+        chime("remind");
+        if (setOn("notifyPopup")) capsuleNotify("系统监控", msg, { cls: "system" });
+        invoke("dbg_ping", { tag: "temp-alert" });
+      }
+    }
+  } catch { /* 保持上次值 */ }
+}
+
+/* 浏览器下载进度悬浮：胶囊右端进度环 + 监控视图速率列表 */
+const DL_CIRC = 2 * Math.PI * 7.6;
+let dlActiveLast = false;
+async function loadDownload() {
+  const on = setOn("downloadFloat");
+  let items = [];
+  if (on) { try { items = await invoke("download_status") || []; } catch { } }
+  const active = items.length > 0;
+  const capDl = $("capDl"), arc = $("capDlArc"), box = $("sysDl");
+  if (capDl) {
+    capDl.hidden = !active;
+    if (active) {
+      const est = Math.min(0.95, Math.max(0.15, items[0].downloaded_mb / 100));
+      arc.classList.toggle("indet", items[0].speed_kb <= 0);
+      arc.style.strokeDashoffset = (DL_CIRC * (1 - est)).toFixed(2);
+    }
+  }
+  island.classList.toggle("dl-active", active);
+  if (box) {
+    box.hidden = !active;
+    if (active) {
+      box.innerHTML = `<div class="sys-dl-head"><span>正在下载</span><span>${items.length} 项</span></div>`
+        + items.map((x) => `<div class="sys-dl-row"><span class="sdl-name"></span><span class="sdl-meta">${x.downloaded_mb.toFixed(1)} MB${x.speed_kb > 0 ? " · " + Math.round(x.speed_kb) + " KB/s" : ""}</span></div>`).join("");
+      box.querySelectorAll(".sdl-name").forEach((el, k) => { el.textContent = items[k].name; });
+    }
+  }
+  if (active !== dlActiveLast) { dlActiveLast = active; syncCapsuleLayoutIfIdle(); }
+}
+setInterval(loadDownload, 5000);
+loadDownload();
 
 /* 电脑与系统简要信息（监控视图左栏） */
 async function loadHostInfo() {
@@ -1950,14 +2274,23 @@ document.addEventListener("contextmenu", (e) => {
   e.preventDefault(); // 兑底：其他区域一律不弹系统菜单
 });
 
-/* 轮询入口：CPU/内存 1s（保证差值采样精度），进程 3.5s，系统信息 30s */
+/* 监控视图是否正在显示：面板收起 / 停在其它视图时不轮询监控数据。
+   旧版常驻轮询（1s CPU+内存、3.5s 全量进程表重建 ~200 行 + base64 图标、1s 磁盘温度）
+   在面板不可见时仍持续 IPC/DOM 重建，是渲染进程内存与 GC 的主要来源。
+   磁盘/温度告警走 15s 轻量后台检查，不依赖面板展开。 */
+function sysViewActive() {
+  return expanded && !!VIEWS[viewIdx] && VIEWS[viewIdx].key === "sys";
+}
 function sysLoopInit() {
-  loadSysStat();
-  loadSysProcs();
-  loadHostInfo();
-  setInterval(loadSysStat, 1000);
-  setInterval(loadSysProcs, 3500);
-  setInterval(loadHostInfo, 30000);
+  // 启动即做首轮磁盘/温度告警检查并预热温度缓存（后台模式，不重建不可见 DOM）
+  loadDiskTemp(true);
+  setInterval(() => { if (sysViewActive()) loadSysStat(); }, 1000);
+  setInterval(() => { if (sysViewActive()) loadSysProcs(); }, 3500);
+  setInterval(() => { if (sysViewActive()) loadHostInfo(); }, 30000);
+  setInterval(() => {
+    if (sysViewActive()) { if (Date.now() - lastDiskTempAt > 2000) loadDiskTemp(); }
+    else if (setOn("diskTempAlert")) loadDiskTemp(true);
+  }, 15000);
 }
 
 /* ============================================================
@@ -1980,11 +2313,58 @@ const AU_MUTE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" str
 /* 封面：优先真封面图（SMTC 缩略图，按曲目指纹缓存），无封面时显示曲名首字 */
 const AU_COVER_IDLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5V6.2l9-1.8v11.1"/><circle cx="6.8" cy="17.5" r="2.4"/><circle cx="15.8" cy="15.5" r="2.4"/></svg>';
 let audioCoverKey = "", audioCoverData = "";
+// 播放程序图标缓存：Rust 侧仅在程序变化时下发 app_icon（knownApp），这里保存当前图标供界面复用
+let audioAppKey = "", audioAppIcon = "";
 let audioPosNow = 0;
+/* 专辑封面主色提取：24×24 离屏量化取权重最高的主色桶，
+   提饱和压亮度后写进 --glow-rgb / --glow-rgb2，作为展开面板顶部氛围光 */
+let coverGlowKey = "";
+function coverGlowUpdate(dataUri) {
+  if (!setOn("coverGlow") || !dataUri || dataUri === coverGlowKey) return;
+  coverGlowKey = dataUri;
+  const img = new Image();
+  img.onload = () => {
+    if (coverGlowKey !== dataUri || !setOn("coverGlow")) return;
+    try {
+      const c = document.createElement("canvas");
+      c.width = 24; c.height = 24;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, 24, 24);
+      const d = ctx.getImageData(0, 0, 24, 24).data;
+      const buckets = new Map();
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 180) continue;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        const [, s, l] = rgbToHsl([r, g, b]);
+        if (l < 0.08 || l > 0.94) continue;
+        const k = `${r >> 4},${g >> 4},${b >> 4}`;
+        const w = 1 + s * 3;
+        const cur = buckets.get(k) || { r: 0, g: 0, b: 0, w: 0 };
+        cur.r += r * w; cur.g += g * w; cur.b += b * w; cur.w += w;
+        buckets.set(k, cur);
+      }
+      let best = null;
+      for (const v of buckets.values()) if (!best || v.w > best.w) best = v;
+      if (!best) return;
+      const [h, s] = rgbToHsl([best.r / best.w, best.g / best.w, best.b / best.w]);
+      const glow = hslToRgb(h, Math.min(0.85, Math.max(0.35, s)), 0.42);
+      const glow2 = hslToRgb((h + 28) % 360, Math.min(0.80, Math.max(0.30, s)), 0.34);
+      panel.style.setProperty("--glow-rgb", glow.map(Math.round).join(", "));
+      panel.style.setProperty("--glow-rgb2", glow2.map(Math.round).join(", "));
+      island.classList.add("cover-glow");
+    } catch { /* data URI 异常时保持原氛围 */ }
+  };
+  img.src = dataUri;
+}
+function coverGlowClear() {
+  coverGlowKey = "";
+  island.classList.remove("cover-glow");
+}
 function setAudioCover(title) {
   const el = $("auCover");
   if (!title) {
     audioCoverKey = ""; audioCoverData = "";
+    coverGlowClear();
     if (!el.classList.contains("live") && el.firstElementChild?.tagName === "svg") return;
     el.innerHTML = AU_COVER_IDLE;
     el.classList.remove("live");
@@ -1996,8 +2376,10 @@ function setAudioCover(title) {
     el.dataset.cover = audioCoverData;
     el.classList.add("live");
     el.innerHTML = `<img src="${audioCoverData}" alt=""/>`;
+    coverGlowUpdate(audioCoverData);
     return;
   }
+  coverGlowClear();
   el.dataset.cover = "";
   const ch = title.slice(0, 1);
   if (el.classList.contains("live") && el.textContent === ch) return;
@@ -2237,9 +2619,8 @@ function specBarPath(ctx, x, y, w, h, r) {
 listenRaw("audio://spec", (ev) => {
   const b = ev && ev.payload && ev.payload.b;
   if (!Array.isArray(b) || !b.length) return;
-  // Rust 侧即使没有新采样（采集不可用/静音）也会持续 emit 全 0 频带；
-  // 全 0 不能算「实时采集有效」，否则会一直压着伪谱兜底 → 声浪压平不动。
-  // 仅当存在非零能量时刷新 specLiveAt，连续 1.5s 全 0 自动回退伪谱。
+  // Rust 侧静音时停发频带（有声→静音下降沿补发一帧全 0），不再持续 emit 全 0；
+  // 无实时非零能量 1.5s 后仍由下方逻辑回退伪谱。
   if (b.some((v) => +v > 0.006)) specLiveAt = performance.now();
   specHasLive = true;
   for (let k = 0; k < SPEC_BANDS; k++) {
@@ -2256,15 +2637,73 @@ function audioSpecState(active, playing) {
   if (specActive) specKick();
   else for (let k = 0; k < SPEC_BANDS; k++) specTarget[k] = 0;
 }
-/* 胶囊五柱：与音频视图共用同一份实时频谱；暂停时清空行内高度，回到 CSS 静置波形 */
-const CAP_WAVE_BANDS = [1, 4, 7, 10, 13];
-function renderCapWave() {
-  const els = document.querySelectorAll("#capAudio .wave i");
+/* 胶囊六柱：iOS 灵动岛式大动态幅度（v216 → v220 重做「跳动感」）
+   v220（2026-12-25 老曹反馈「只是抖动没有跳动感、6 根柱粗细不一致」）：
+   - 粗细：柱宽/间距改由 fitCapWave() 按「整数物理像素」下发（旧 width:2.2px 在
+     175% 缩放下 = 3.85 物理 px，6 根柱各自舍入成 3/4 物理 px → 粗细不一）
+   - 跳动：旧版直接拿 6 个频带值 × 形状权重，相邻频带高度相关 → 六柱同起同落
+     = 整块抖动。v220.1 定为「频谱主导 + 轻微错相」：
+       1) 每根柱的高度主要吃自己的实时频带（权重 0.35+0.65×band）；
+       2) 低中频均值做 lift：安静回落、节拍/大音量抬满 2..13px；
+       3) 合成脉冲只做 0.65~1.0 的节奏抑制（每柱独立主频+相位，错 ~1/3 周期，
+          防止六柱完全同步）；
+       4) 快升慢落（0.86 / 0.34）→ 弹起→落下的起落感 */
+const CAP_WAVE_BANDS = [0, 2, 3, 4, 5, 6];
+const CAP_WAVE_SHAPE = [0.68, 0.94, 1.08, 1.02, 0.88, 0.66];
+const CAP_WAVE_PHASE = [0.0, 2.15, 4.25, 1.15, 3.35, 5.2];
+const CAP_WAVE_RATE = [8.6, 9.7, 8.1, 10.4, 9.1, 8.9];
+const capWaveCur = new Float32Array(6);
+let capWavePeak = 0.35;
+/* 柱宽/间距按设备像素对齐：round(目标 CSS px × dpr) / dpr 让每根柱的物理宽度
+   都是同一个整数（1.75 dpr 下 2.4→4 物理 px、间距 1.6→3 物理 px） */
+function fitCapWave() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(2.4 * dpr)) / dpr;
+  const g = Math.max(1, Math.round(1.6 * dpr)) / dpr;
+  const root = document.documentElement.style;
+  root.setProperty("--cap-wave-w", w + "px");
+  root.setProperty("--cap-wave-gap", g + "px");
+}
+fitCapWave();
+// 胶囊 6 柱节点缓存：旧版每帧 querySelectorAll（60fps 分配 NodeList），改为首次查询后复用
+let capWaveEls = null;
+function capWaveNodes() {
+  if (!capWaveEls || capWaveEls.length !== 6) capWaveEls = Array.from(document.querySelectorAll("#capAudio .wave i"));
+  return capWaveEls;
+}
+function renderCapWave(now) {
+  const els = capWaveNodes();
   const playing = specActive && specPlaying;
+  if (!playing) {
+    for (let i = 0; i < els.length; i++) els[i].style.height = "";
+    capWaveCur.fill(0);
+    return;
+  }
+  // AGC：滚动态峰值快升慢降，把当前曲目的典型峰值归一到 ~0.92（小音量曲目也能跑满）
+  let rawMax = 0;
+  for (let i = 0; i < CAP_WAVE_BANDS.length; i++) {
+    const v = specTarget[CAP_WAVE_BANDS[i]] || 0;
+    if (v > rawMax) rawMax = v;
+  }
+  capWavePeak = rawMax > capWavePeak
+    ? capWavePeak + (rawMax - capWavePeak) * 0.18
+    : capWavePeak * 0.985;
+  const gain = Math.min(2.6, Math.max(0.85, 0.92 / Math.max(0.18, capWavePeak)));
+  // 整体能量（6 频带均值）→ 整组跳动幅度 lift（安静 0.42 → 有拍子/大音量 1.0）
+  let e = 0;
+  for (let i = 0; i < CAP_WAVE_BANDS.length; i++) e += Math.min(1, (specTarget[CAP_WAVE_BANDS[i]] || 0) * gain);
+  const lift = 0.42 + 0.58 * Math.min(1, (e / CAP_WAVE_BANDS.length) * 1.35);
+  const t = (now == null ? performance.now() : now) / 1000;
   for (let i = 0; i < els.length; i++) {
-    if (!playing) { els[i].style.height = ""; continue; }
-    const v = specCur[CAP_WAVE_BANDS[i]] || 0;
-    els[i].style.height = (2 + Math.round(Math.min(1, v * 1.45) * 11)) + "px";
+    const band = Math.min(1, (specTarget[CAP_WAVE_BANDS[i]] || 0) * gain);
+    // 频谱主导（v220.1）：每根柱主要吃自己的频带（0.35~1.0 权重）；
+    // 合成脉冲只做 0.65~1.0 的轻微节奏抑制（保留逐柱相位错开，避免六柱完全同步）
+    const pulse = 0.65 + 0.35 * Math.pow(0.5 + 0.5 * Math.sin(t * CAP_WAVE_RATE[i] + CAP_WAVE_PHASE[i]), 1.5);
+    const target = Math.min(1, pulse * (0.35 + 0.65 * band) * lift * CAP_WAVE_SHAPE[i]);
+    const c = capWaveCur[i];
+    const nv = c + (target - c) * (target > c ? 0.86 : 0.34);
+    capWaveCur[i] = nv;
+    els[i].style.height = (2 + Math.round(nv * 11)) + "px";
   }
 }
 function specKick() {
@@ -2296,7 +2735,7 @@ function specFrame(now) {
     if (specCur[k] < 0.004) specCur[k] = 0;
     specPeak[k] = Math.max(specCur[k], specPeak[k] - 0.008);
   }
-  renderCapWave();
+  renderCapWave(now);
   const cv = $("auSpecCv");
   if (cv && island.classList.contains("expanded") && $("v-audio").classList.contains("active")) drawSpec(cv);
   if ((specActive && specPlaying) || specCur.some((v) => v > 0.004)) specRaf = requestAnimationFrame(specFrame);
@@ -2362,7 +2801,7 @@ async function loadAudio() {
   const capAudioEl = $("capAudio");
   const wasOn = capAudioEl.classList.contains("on");
   try {
-    const a = await invoke("smtc_state", { known: audioCoverKey });
+    const a = await invoke("smtc_state", { known: audioCoverKey, knownApp: audioAppKey || null });
     audioFail = 0;
     audioOn = a.active;
     lastAudio = { active: a.active, duration_ms: a.duration_ms || 0 };
@@ -2408,7 +2847,10 @@ async function loadAudio() {
     $("auCover").classList.toggle("playing", !!a.playing);
     setAudioCover(a.title || "杶");
     setCapCover(a.title || "杶");
-    setAudioApp(a);
+    // 程序/图标：仅在程序变化时接收新图标（同程序轮询不再回传 base64）
+    if ((a.app || "") !== audioAppKey) { audioAppKey = a.app || ""; audioAppIcon = a.app_icon || ""; }
+    else if (!audioAppIcon && a.app_icon) { audioAppIcon = a.app_icon; }
+    setAudioApp(a.app ? { ...a, app_icon: audioAppIcon } : a);
     ensureLyric(a);
     updateLyric(audioPosNow);
     if (a.playing) lyricKick();
@@ -2562,7 +3004,8 @@ setInterval(() => { clipPurge(); renderClip(); }, 60 * 1000);
    通知（系统 Toast 实时捕获 + 微信未读）
    ============================================================ */
 const NT_KEY = "inkrock.notifs";
-const NT_TTL_MS = 48 * 3600 * 1000; // 通知卡 48h 过期：通知是短时效信息，滞留旧卡=列表堵塞
+const NT_TTL_MS = 7 * 24 * 3600 * 1000; // 通知记录本地保留 7 天（消息 / 蓝牙 / 其他；老曹 2026-12-25）
+const NT_MAX = 200; // 7 天窗口内的条数上限（原 20 条会让 7 天保留名存实亡）
 let notifItems = [];
 let notifUnread = 0;
 let ntSeq = 0, ntSeqSeen = 0; // 序号机制：新通知/IM 上升沿 ++；进通知视图对齐——胶囊红点=iOS 角标「看过即清」（卡片未读高亮仍点击才算）
@@ -2585,6 +3028,8 @@ const NT_ICONS = {
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.4V6.6l9-2v10.2"/><circle cx="6.6" cy="17.4" r="2.4" fill="currentColor" stroke="none"/><circle cx="15.6" cy="14.8" r="2.4" fill="currentColor" stroke="none"/></svg>',
   system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.3"/><path d="M12 11v5.4"/><circle cx="12" cy="7.9" r="1.2" fill="currentColor" stroke="none"/></svg>',
   bt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 8l10 8.6L12 20V4l5 3.4L7 16"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.8" width="6" height="11.2" rx="3"/><path d="M5.4 11.4a6.6 6.6 0 0 0 13.2 0M12 18v3M8.6 21h6.8"/></svg>',
+  cam: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="6.4" width="12.8" height="11.2" rx="3"/><path d="M15.6 10.6l5.6-2.8v8.4l-5.6-2.8"/></svg>',
   im: '<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.2 4.8h13.6A2.2 2.2 0 0 1 21 7v8.2a2.2 2.2 0 0 1-2.2 2.2h-6.5L7 20.6v-3.2H5.2A2.2 2.2 0 0 1 3 15.2V7a2.2 2.2 0 0 1 2.2-2.2zM7.6 9.3a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 0 0 0-2.3zm4.4 0a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 0 0 0-2.3zm4.4 0a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 0 0 0-2.3z"/></svg>',
   def: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 16.2v-4.6a6 6 0 1 0-12 0v4.6l-1.7 2.4h15.4z"/><path d="M9.9 21.2a2.2 2.2 0 0 0 4.2 0"/></svg>',
 };
@@ -2598,6 +3043,9 @@ function appIcoHtml(kind, icon) {
 function ntKind(app) {
   const n = (app || "").toLowerCase();
   if (/蓝牙|bluetooth/.test(n)) return "bt";
+  // 摄像头 / 麦克风占用事件（通知-其他）：app 固定为「麦克风」「摄像头」，程序名在 title
+  if (/麦克风|microphone/.test(n)) return "mic";
+  if (/摄像头|camera|webcam/.test(n)) return "cam";
   if (/微信|wechat|weixin/.test(n)) return "wechat";
   if (/(^|[^a-z])qq($|[^a-z])/.test(n)) return "qq";
   // 钉钉/企微/飞书等办公通讯：与 QQ/微信同级（消息未读 → 弹层 + 红点）
@@ -2622,7 +3070,7 @@ notifUnread = notifItems.filter((n) => n.unread).length;
 // 启动时仍有 QQ/微信未读 → 角标序号对齐为 1，胶囊红点立即亮（iOS 角标语义跨重启保留）
 if (notifUnread > 0) { ntSeq = 1; ntSeqSeen = 0; }
 function ntSave() {
-  localStorage.setItem(NT_KEY, JSON.stringify(notifItems.slice(0, 20)));
+  localStorage.setItem(NT_KEY, JSON.stringify(notifItems.slice(0, NT_MAX)));
 }
 /* 胶囊通知展示：图标 + 文案弹入，停留 4 秒后收回；弹层结束后未读红点才
    出现。opts 可覆盖图标与分类类（蓝牙设备按耳机/鼠标/键盘弹入专属动画）。
@@ -2675,8 +3123,8 @@ function capsuleNotify(app, text, opts = {}) {
     t.textContent = $("capNoteText").textContent;
     probe.appendChild(t);
     document.body.appendChild(probe);
-    // 内容(图标21+gap8+文字) + 胶囊 padding 36（0 18px）
-    targetW = Math.round(probe.getBoundingClientRect().width + 36);
+    // 内容(图标21+gap8+文字) + 胶囊 padding 20（0 10px）
+    targetW = Math.round(probe.getBoundingClientRect().width + 20);
     probe.remove();
   } catch { /* 测量失败退回默认宽度 */ }
   targetW = Math.max(capDefaultW, Math.min(targetW, 320)); // clamp：不窄于默认、不超 320
@@ -2689,7 +3137,7 @@ function capsuleNotify(app, text, opts = {}) {
   // 完全交给 rgn 逐帧轮廓插值：WebView 只重排/重绘一次，不再出现 CSS width
   // 过渡与 rgn 双动画并跑、文字每帧重排的卡顿/抽搐
   capsule.style.width = targetW + "px";
-  const capH = capsule.offsetHeight || 34;
+  const capH = capsule.offsetHeight || 30;
   const capY = capsule.offsetTop;
   const targetRect = { x: Math.round(((window.innerWidth - targetW) / 2) * 10) / 10, y: capY, w: targetW, h: capH };
   stageOn();
@@ -2726,25 +3174,37 @@ function capsuleNotify(app, text, opts = {}) {
       }
     };
     const SHRINK_MS = 340;
-    // 来自小横条：深色壳直接收成横条（不再「先缩成胶囊 → 落地后再切 nav」：旧实现
-    // 切 nav 时胶囊淡出、横条从 scaleX(.35) 淡入，rgn 却还是胶囊盒 240ms 后才跳成
-    // 横条 = 收回不流畅、胶囊看着消失）。落地同帧 navinstant 无过渡亮出横线
+    // 来自小横条：收回全程直接以横条壳 + 同色 #stage 铺底渲染，由 clip-path
+    // 把 150×30 平滑收成 120×5。旧实现在 capshrink 期间把胶囊宽度瞬间打回 auto(85px)，
+    // 动画前段靠「中间 85px 胶囊 + 两侧舞台」拼形状，落定瞬间才换成 #navBar →
+    // 先显一半、另一半突然出现且圆角拼缝/色差。起点即 landNavInstant 隐藏胶囊、
+    // 亮出横条；navmorph 期间去掉横条内描边，全程纯色无接缝，落定零跳变。
     if (fromNav && homeMode === "nav" && !expanded) {
       const nb = navBarRectCss();
+      island.classList.remove("capshrink");
+      landNavInstant();
+      island.classList.add("navmorph");
       stageOn();
-      animRgn(nb, 2.5, SHRINK_MS, EASE_IOS);
+      animRgn(nb, 0, SHRINK_MS, EASE_IOS);
       hotLockUntil = Math.max(hotLockUntil, Date.now() + SHRINK_MS + 80);
       setTimeout(() => {
-        if (gen !== capNotifyGen) return;
+        // 无论被哪条路径接管，先保证舞台铺底与临时裁剪不残留：
+        // 否则 stageon 铺底 + 包络 rgn 会让形变舞台一直占着窗口轮廓
+        if (gen !== capNotifyGen) {
+          island.classList.remove("stageon", "navmorph");
+          clearClip();
+          invoke("dbg_ping", { tag: "notify-back-to-bar superceded heal" });
+          return;
+        }
         if (expanded || homeMode !== "nav") { // 期间被展开/切回胶囊模式接管
           capsule.style.width = "";
-          island.classList.remove("capshrink", "stageon");
+          island.classList.remove("capshrink", "stageon", "navmorph");
+          clearClip();
           if (!expanded && !morphBusy) { hotLockUntil = 0; reportHotCapsuleLayout(); }
           return;
         }
-        landNavInstant();
         capsule.style.width = "";
-        island.classList.remove("capshrink", "stageon");
+        island.classList.remove("capshrink", "stageon", "navmorph");
         invoke("nav_flush", { on: true });
         invoke("dbg_ping", { tag: "notify-back-to-bar" });
         navUnreadSync();
@@ -2761,7 +3221,7 @@ function capsuleNotify(app, text, opts = {}) {
     // 深色填充（不露白），视觉上是深色外壳平滑收成默认胶囊
     capsule.style.width = backW + "px";
     stageOn();
-    const backH = capsule.offsetHeight || 34;
+    const backH = capsule.offsetHeight || 30;
     const backY = capsule.offsetTop;
     animRgn({ x: Math.round(((window.innerWidth - backW) / 2) * 10) / 10, y: backY, w: backW, h: backH }, backH / 2, SHRINK_MS, EASE_IOS);
     hotLockUntil = Math.max(hotLockUntil, Date.now() + SHRINK_MS + 80);
@@ -2822,7 +3282,7 @@ function ntInsert(n, unread) {
   } else {
     notifItems.unshift({ app, title, body: n.body || "", time: n.time || "", ts: Date.now(),
       unread: !!unread, pid: n.pid || 0, proc: n.proc || "", icon: n.icon || "" });
-    if (notifItems.length > 20) notifItems.pop();
+    if (notifItems.length > NT_MAX) notifItems.pop();
   }
   if (unread) ntSeq++; // 角标序号：只有 QQ/微信消息未读才推进（胶囊红点唯一来源）
   notifUnread = notifItems.filter((i) => i.unread).length;
@@ -2967,12 +3427,18 @@ const PRIV_ICONS = {
 let privState = { mic: false, cam: false, mic_app: "", cam_app: "", mic_icon: "", cam_icon: "" };
 let capIndKey = "";    // 指示内容指纹（未读种类 | 隐私占用）
 let capIndLayout = ""; // 上次布局状态（判断胶囊宽度是否变化 → 重报 rgn）
-function unreadKinds() {
+/* 未读程序列表：按应用聚合、最近通知在前（notifItems 新→旧）。
+   旧实现按 kind 聚合 → 钉钉/企微/飞书同归 im 只显示一枚；改为按 app 各自一枚。 */
+function unreadApps() {
   const out = [];
-  const has = (k) => notifItems.some((n) => n.unread && ntKind(n.app) === k);
-  if (wxWx || has("wechat")) out.push("wechat");
-  if (wxQq || has("qq")) out.push("qq");
-  if (has("im")) out.push("im");
+  for (const n of notifItems) {
+    if (!n.unread) continue;
+    const k = ntKind(n.app);
+    if (!NT_UNREAD_KINDS[k]) continue;
+    const app = n.app || "未知";
+    if (out.some((x) => x.key === app)) continue;
+    out.push({ key: app, kind: k, icon: n.icon || "" });
+  }
   return out;
 }
 // 隐私占用项：按程序聚合（同一程序同时占麦+摄像头 → 一枚图标）
@@ -2988,44 +3454,120 @@ function privItems() {
   if (privState.cam) add("cam", privState.cam_app, privState.cam_icon);
   return items;
 }
+/* 胶囊左侧图标槽位：空模式（未开启待机显示内容）最多 2 槽（未读优先，隐私图标补位），
+   多余未读程序收进 +N 徽标，保持 85px 基准宽度不随程序数无限拉长；
+   开启待机内容后左侧是内容 + 图标组，放宽到 4 枚。 */
+const CAP_ICON_MAX_BARE = 2;
+const CAP_ICON_MAX_IDLE = 4;
 function renderCapIndicators() {
   const cd = $("capDot"), pv = $("capPriv");
   if (!cd || !pv) return;
-  const kinds = unreadKinds();
-  const pvItems = privItems();
+  const apps = unreadApps();
   const notch = island.classList.contains("notifying");
+  const bare = !!($("capsule") && $("capsule").classList.contains("capbare"));
   const unreadHidden = ntSeq <= ntSeqSeen || notch; // 看过即清（进通知视图对齐）+ 弹层期隐藏
-  const privHidden = !pvItems.length || notch;
-  const key = kinds.join(",") + "|" + pvItems.map((x) => x.key + ":" + x.kinds.join("+") + ":" + (x.icon ? "i" : "s")).join(",");
+  const maxU = bare ? CAP_ICON_MAX_BARE : CAP_ICON_MAX_IDLE;
+  const showU = unreadHidden ? [] : apps.slice(0, maxU);
+  const more = unreadHidden ? 0 : Math.max(0, apps.length - showU.length);
+  const allPv = privItems();
+  const showPv = bare ? allPv.slice(0, Math.max(0, CAP_ICON_MAX_BARE - showU.length)) : allPv;
+  const privHidden = !showPv.length || notch;
+  const key = (bare ? "b" : "n") + "|"
+    + showU.map((a) => a.key + ":" + a.kind + ":" + (a.icon ? "i" : "s")).join(",")
+    + "|" + more + "|"
+    + showPv.map((x) => x.key + ":" + x.kinds.join("+") + ":" + (x.icon ? "i" : "s")).join(",");
   if (key !== capIndKey) {
     capIndKey = key;
-    cd.innerHTML = kinds.map((k) => {
-      const hit = notifItems.find((n) => n.unread && ntKind(n.app) === k && n.icon);
-      const ico = hit ? `<img src="${hit.icon}" alt=""/>` : appIcoHtml(k, "");
-      return `<span class="cap-ui nt-pic ${k}">${ico}</span>`;
-    }).join("");
-    pv.innerHTML = pvItems.map((x) => {
+    cd.innerHTML = showU.map((a) =>
+      `<span class="cap-ui nt-pic ${a.kind}">${appIcoHtml(a.kind, a.icon)}</span>`).join("")
+      + (more ? `<span class="cap-more" data-tip="另有 ${more} 个程序有未读通知">+${more}</span>` : "");
+    pv.innerHTML = showPv.map((x) => {
       const ico = x.icon ? `<img src="${x.icon}" alt=""/>` : (PRIV_ICONS[x.kinds[0]] || "");
       return `<span class="cap-pv ${x.kinds.join(" ")}">${ico}</span>`;
     }).join("");
   }
-  cd.hidden = unreadHidden;
+  cd.hidden = unreadHidden || (!showU.length && !more);
   pv.hidden = privHidden;
   // 指示显隐/数量变化会改变默认层宽度（胶囊 width:auto 即时变宽）→ 胶囊常态下
   // 同步重报 rgn，避免胶囊比窗口形状宽被裁 / 消失后 rgn 多出透明余量。
   // 弹层/收回/展开/形变期间由各自动画接管（记账后由它们收尾时重报）
-  const layout = (unreadHidden ? "0" : String(kinds.length)) + "|" + (privHidden ? "0" : String(pvItems.length));
+  const layout = (unreadHidden ? "0" : String(showU.length) + (more ? "+" + more : "")) + "|" + (privHidden ? "0" : String(showPv.length));
   if (layout !== capIndLayout) {
     capIndLayout = layout;
     syncCapsuleLayoutIfIdle();
   }
   syncCapSigs(); // 空模式右侧红点/橙点跟随左侧图标组显隐
 }
+/* ---------- 摄像头 / 麦克风 连接·关闭 通知（通知-其他） ----------
+   media://status 推送的是原始占用态（~260ms 轮询，可能瞬时抖动）：
+   · 700ms 稳定确认后才记事件；首次（启动基线）只登记不补发；
+   · 进行中只按「开始使用 / 已停止使用」各记一条，静默入表（不计未读、不红点、不弹层）；
+   · app 固定为「麦克风」「摄像头」（ntCat → 其他），程序名放 title，程序图标有则用真图标 */
+let privPrimed = false;
+let privActive = { mic: null, cam: null }; // 当前占用中的稳定记录 {app, icon}
+let privSettleTimer = 0;
+function privSnap() {
+  return {
+    mic: !!privState.mic, cam: !!privState.cam,
+    mic_app: privState.mic_app || "", cam_app: privState.cam_app || "",
+    mic_icon: privState.mic_icon || "", cam_icon: privState.cam_icon || "",
+  };
+}
+function privNotify(kind, name, icon, on) {
+  const label = kind === "mic" ? "麦克风" : "摄像头";
+  const body = on ? `开始使用${label}` : `已停止使用${label}`;
+  // 同程序同状态 8s 内去重（防个别程序反复开关刷屏）
+  const recent = notifItems.find((x) => x.app === label && x.title === name && x.body === body && Date.now() - (x.ts || 0) < 8000);
+  if (recent) return;
+  ntInsert({ app: label, title: name, body, time: nowHm(), icon: icon || "" }, false);
+}
+function privCommit() {
+  const s = privSnap();
+  const nameOf = (v) => String(v || "").trim() || "未知程序";
+  if (!privPrimed) {
+    privPrimed = true;
+    privActive.mic = s.mic ? { app: nameOf(s.mic_app), icon: s.mic_icon } : null;
+    privActive.cam = s.cam ? { app: nameOf(s.cam_app), icon: s.cam_icon } : null;
+    return;
+  }
+  for (const k of ["mic", "cam"]) {
+    const on = s[k];
+    const app = nameOf(s[k + "_app"]);
+    const icon = s[k + "_icon"];
+    const cur = privActive[k];
+    if (on && !cur) {
+      privActive[k] = { app, icon };
+      privNotify(k, app, icon, true);
+    } else if (on && cur) {
+      // 占用期间程序名由空补全（首次扫描没拿到 exe 名）：只修正记录，不重复通知
+      if (cur.app === "未知程序" && app !== "未知程序") { cur.app = app; if (icon) cur.icon = icon; }
+    } else if (!on && cur) {
+      privActive[k] = null;
+      privNotify(k, cur.app, cur.icon, false); // 关闭沿用占用时记住的程序名/图标
+    }
+  }
+}
+function privScheduleSettle() {
+  if (privSettleTimer) clearTimeout(privSettleTimer);
+  privSettleTimer = setTimeout(() => { privSettleTimer = 0; privCommit(); }, 700);
+}
 listenRaw("media://status", (ev) => {
   privState = { mic: false, cam: false, mic_app: "", cam_app: "", mic_icon: "", cam_icon: "", ...(ev.payload || {}) };
   renderCapIndicators();
+  privScheduleSettle();
 });
 
+/* 通知记录保留 7 天：今天只显时间，昨天加「昨天」，更早加「M/D」避免跨日混淆 */
+function ntTimeText(n) {
+  const d = new Date(n.ts || 0);
+  const t = n.time || `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const now = new Date();
+  const day0 = (x) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  if (day0(d) === day0(now)) return t;
+  const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (day0(d) === day0(y)) return `昨天 ${t}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${t}`;
+}
 function renderNotifs() {
   syncImFlags(); // 卡片已读/删除/清空后自愈清掉残留的 wx 未读标志（防展开路由卡在通知视图）
   const list = $("ntList");
@@ -3070,7 +3612,7 @@ function renderNotifs() {
     if (n.proc) cards[k].dataset.proc = n.proc;
     cards[k].querySelector(".nt-body b").textContent = n.title ? `${n.title}` : n.app;
     cards[k].querySelector(".nt-body span").textContent = n.body || (n.title ? n.app : "");
-    cards[k].querySelector("time").textContent = n.time;
+    cards[k].querySelector("time").textContent = ntTimeText(n);
     if (n.unread) {
       cards[k].querySelector(".nt-meta").insertAdjacentHTML("beforeend", '<span class="nt-dot"></span>');
       cards[k].classList.add("unread"); // 未读高亮：亮底 + inset 描边（与已读降透明形成明暗对比）
@@ -3348,6 +3890,30 @@ const lunarReq = {}; // "y-m" -> 请求中
 const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 let selDate = ymd(calY, calM, new Date().getDate());
 function schedAll() { try { return JSON.parse(localStorage.getItem(SCH_KEY)) || {}; } catch { return []; } }
+/* 历史日程本地保留 7 天（老曹 2026-12-25）：早于 7 天前的日期键清理，未来日期不动；
+   跨天由 schedSweep 每日复核一次，启动时也先清一遍 */
+const SCH_KEEP_DAYS = 7;
+let schedPurgeDay = "";
+function schedPurge() {
+  const m = schedAll();
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - SCH_KEEP_DAYS);
+  const cutoff = ymd(d.getFullYear(), d.getMonth(), d.getDate());
+  let changed = false;
+  for (const k of Object.keys(m)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k) && k < cutoff) { delete m[k]; changed = true; }
+  }
+  if (changed) localStorage.setItem(SCH_KEY, JSON.stringify(m));
+  return changed;
+}
+function schedPurgeIfNewDay() {
+  const now = new Date();
+  const day = ymd(now.getFullYear(), now.getMonth(), now.getDate());
+  if (day === schedPurgeDay) return false;
+  schedPurgeDay = day;
+  return schedPurge();
+}
 /* 日程条目归一：旧字符串 → {t, remind:-1}；新对象 {t, remind, reminded}
    remind：-1 不提醒 / 0 到期时 / N 提前 N 分钟 */
 function evNorm(v) {
@@ -3374,6 +3940,7 @@ async function loadHolidays(y) {
       holidays = map;
       renderCal();
       renderSched(); // 选中日若是节假日，日程区同步显示
+      holidayEggCheck();
     }
   };
   if (holidayCache[y]) { apply(holidayCache[y]); return; }
@@ -3775,7 +4342,7 @@ function schedCapsuleOn(txt) {
     t.textContent = txt;
     probe.appendChild(t);
     document.body.appendChild(probe);
-    targetW = Math.round(probe.getBoundingClientRect().width + 36);
+    targetW = Math.round(probe.getBoundingClientRect().width + 20);
     probe.remove();
   } catch { }
   targetW = Math.max(capDefaultW, Math.min(targetW, 320));
@@ -3785,7 +4352,7 @@ function schedCapsuleOn(txt) {
   // 与 capsuleNotify 同口径：DOM 宽度一步到位（notifying 态 CSS 禁 width 过渡），
   // 轮廓由 rgn 单独驱动
   capsule.style.width = targetW + "px";
-  const capH = capsule.offsetHeight || 34;
+  const capH = capsule.offsetHeight || 30;
   const capY = capsule.offsetTop;
   stageOn();
   animRgn({ x: Math.round(((window.innerWidth - targetW) / 2) * 10) / 10, y: capY, w: targetW, h: capH }, capH / 2, 360, EASE_NOTIFY);
@@ -3824,20 +4391,23 @@ function schedOff() {
   renderNotifs();
   const SHRINK_MS = 340;
   if (backNav) {
+    // 与 capsuleNotify 回横条同口径：起点即切横条壳，clip-path 收窄全程纯色无拼缝
     const nb = navBarRectCss();
+    island.classList.remove("capshrink");
+    landNavInstant();
+    island.classList.add("navmorph");
     stageOn();
-    animRgn(nb, 2.5, SHRINK_MS, EASE_IOS);
+    animRgn(nb, 0, SHRINK_MS, EASE_IOS);
     hotLockUntil = Math.max(hotLockUntil, Date.now() + SHRINK_MS + 80);
     setTimeout(() => {
       if (expanded || homeMode !== "nav" || island.classList.contains("notifying")) {
         $("capsule").style.width = "";
-        island.classList.remove("capshrink", "stageon");
+        island.classList.remove("capshrink", "stageon", "navmorph");
         if (!expanded && !morphBusy) { hotLockUntil = 0; reportHotCapsuleLayout(); }
         return;
       }
-      landNavInstant();
       $("capsule").style.width = "";
-      island.classList.remove("capshrink", "stageon");
+      island.classList.remove("capshrink", "stageon", "navmorph");
       invoke("nav_flush", { on: true });
       invoke("dbg_ping", { tag: "sched-back-to-bar" });
       navUnreadSync();
@@ -3851,7 +4421,7 @@ function schedOff() {
   capDefaultW = backW;
   $("capsule").style.width = backW + "px";
   stageOn();
-  const backH = $("capsule").offsetHeight || 34;
+  const backH = $("capsule").offsetHeight || 30;
   const backY = $("capsule").offsetTop;
   animRgn({ x: Math.round(((window.innerWidth - backW) / 2) * 10) / 10, y: backY, w: backW, h: backH }, backH / 2, SHRINK_MS, EASE_IOS);
   hotLockUntil = Math.max(hotLockUntil, Date.now() + SHRINK_MS + 80);
@@ -3879,6 +4449,7 @@ function flashSchedRow(txt) {
   });
 }
 function schedSweep() {
+  if (schedPurgeIfNewDay()) { renderCal(); renderSched(); } // 跨天清理 7 天前历史日程
   const m = schedAll();
   const now = Date.now();
   let changed = false;
@@ -4050,18 +4621,160 @@ $("auVolDown").innerHTML = AU_VOLDOWN;
 $("auMute").innerHTML = AU_MUTE;
 $("auVolUp").innerHTML = AU_VOLUP;
 
+/* ---------- 快捷便签 / 置顶备忘（与剪贴板历史打通）---------- */
+const NOTE_KEY = "inkrock.notes";
+let notes = [];
+try { const a = JSON.parse(localStorage.getItem(NOTE_KEY) || "[]"); if (Array.isArray(a)) notes = a.slice(0, 30); } catch { }
+function noteSave() { localStorage.setItem(NOTE_KEY, JSON.stringify(notes)); }
+function notePinned() { return notes.find((n) => n.pinned) || null; }
+const NOTE_PIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5h6l-.7 5.2 2.7 2.6v1.7H7v-1.7l2.7-2.6z"/><path d="M12 13v7.5"/></svg>';
+const NOTE_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7A2.2 2.2 0 0 0 13.3 4.5H6.7A2.2 2.2 0 0 0 4.5 6.7v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/></svg>';
+const NOTE_DEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9 7V5.2A1.2 1.2 0 0 1 10.2 4h3.6A1.2 1.2 0 0 1 15 5.2V7M6.5 7l.8 11.4A1.6 1.6 0 0 0 8.9 20h6.2a1.6 1.6 0 0 0 1.6-1.6L17.5 7"/></svg>';
+function noteAdd(text) {
+  text = String(text || "").trim();
+  if (!text) return;
+  notes.unshift({ id: Date.now() + Math.random(), text, time: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }), pinned: false });
+  if (notes.length > 30) notes.length = 30;
+  noteSave(); renderNotes(); renderCapClock();
+}
+function renderNotes() {
+  const box = $("noteList"), cnt = $("noteCount");
+  if (!box) return;
+  if (cnt) cnt.textContent = `${notes.length} 条`;
+  if (!notes.length) { box.innerHTML = `<div class="cl-empty">暂无便签 · 记一条 or 从剪贴板粘贴</div>`; return; }
+  const sorted = [...notes].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  box.innerHTML = sorted.map((n) => `<div class="note-list-item ${n.pinned ? "pinned" : ""}" data-id="${n.id}">
+      <div class="note-body"><div class="note-txt"></div><span class="note-time">${n.pinned ? "已置顶 · " : ""}${n.time}</span></div>
+      <button type="button" class="note-act ${n.pinned ? "on" : ""}" data-act="pin" data-tip="${n.pinned ? "取消置顶" : "置顶到胶囊"}">${NOTE_PIN}</button>
+      <button type="button" class="note-act" data-act="copy" data-tip="复制">${NOTE_COPY}</button>
+      <button type="button" class="note-act" data-act="del" data-tip="删除">${NOTE_DEL}</button>
+    </div>`).join("");
+  box.querySelectorAll(".note-list-item").forEach((el) => {
+    const n = notes.find((x) => String(x.id) === el.dataset.id);
+    if (!n) return;
+    el.querySelector(".note-txt").textContent = n.text;
+  });
+}
+boxNoteEvents();
+function boxNoteEvents() {
+  const input = $("noteInput");
+  if (input) input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); noteAdd(input.value); input.value = ""; }
+  });
+  $("noteAdd")?.addEventListener("click", () => { noteAdd(input?.value); if (input) input.value = ""; });
+  $("notePaste")?.addEventListener("click", async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) { noteAdd(txt); if (input) input.value = ""; }
+    } catch { if (input) { input.focus(); input.placeholder = "请手动粘贴（Ctrl+V）…"; } }
+  });
+  $("noteList")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".note-act");
+    if (!btn) return;
+    const item = btn.closest(".note-list-item");
+    const n = notes.find((x) => String(x.id) === item?.dataset.id);
+    if (!n) return;
+    const act = btn.dataset.act;
+    if (act === "pin") {
+      const turnOff = n.pinned;
+      notes.forEach((x) => { x.pinned = false; });
+      if (!turnOff) n.pinned = true;
+      noteSave(); renderNotes(); renderCapClock();
+    } else if (act === "copy") {
+      try { await navigator.clipboard.writeText(n.text); btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 500); } catch { }
+    } else if (act === "del") {
+      notes = notes.filter((x) => x.id !== n.id);
+      noteSave(); renderNotes(); renderCapClock();
+    }
+  });
+  renderNotes();
+}
+
+/* ---------- 番茄钟 / 倒计时（iOS 计时器风格）---------- */
+const POMO_KEY = "inkrock.pomodoro";
+const POMO_MODES = { focus: { name: "专注", min: () => +setNum("pomodoroMin", 25) }, short: { name: "短休", min: () => +setNum("pomodoroShort", 5) }, long: { name: "长休", min: () => +setNum("pomodoroLong", 15) } };
+const POMO_CIRC = 2 * Math.PI * 86;
+let pomo = { mode: "focus", left: 25 * 60, endAt: 0, running: false, done: 0, day: "" };
+try {
+  const saved = JSON.parse(localStorage.getItem(POMO_KEY) || "{}");
+  if (saved.day === new Date().toDateString()) pomo.done = +saved.done || 0;
+} catch { }
+function pomoSave() { localStorage.setItem(POMO_KEY, JSON.stringify({ day: new Date().toDateString(), done: pomo.done })); }
+function pomoTotal() { return (POMO_MODES[pomo.mode] ? POMO_MODES[pomo.mode].min() : 25) * 60; }
+function pomoFmt(s) { s = Math.max(0, Math.ceil(s)); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
+function pomoRender() {
+  const view = $("v-timer");
+  if (!view) return;
+  view.dataset.mode = pomo.mode;
+  const total = pomoTotal();
+  const left = pomo.running ? Math.max(0, (pomo.endAt - Date.now()) / 1000) : pomo.left;
+  const t = $("pomoTime"), sub = $("pomoSub"), arc = $("pomoArc"), go = $("pomoGo");
+  if (t) t.textContent = pomoFmt(left);
+  if (sub) sub.textContent = pomo.running ? "计时中 · 点击暂停" : (left < total - 1 ? "已暂停" : "准备开始");
+  if (arc) arc.style.strokeDashoffset = (POMO_CIRC * (1 - Math.max(0, Math.min(1, left / total)))).toFixed(2);
+  if (go) go.textContent = pomo.running ? "暂停" : (left < total - 1 ? "继续" : "开始");
+  const foot = $("pomoDone"), cyc = $("pomoCycle");
+  if (foot) foot.textContent = `今日完成 ${pomo.done} 次`;
+  if (cyc) cyc.textContent = `${POMO_MODES[pomo.mode].name} ${Math.round(total / 60)} 分钟`;
+  document.querySelectorAll("#pomoSeg .pomo-tab").forEach((b) => b.classList.toggle("on", b.dataset.mode === pomo.mode));
+}
+function pomoTick() {
+  if (!pomo.running) return;
+  const left = (pomo.endAt - Date.now()) / 1000;
+  if (left <= 0) { pomoFinish(); return; }
+  pomo.left = left;
+  pomoRender();
+  if (capOn("capPomodoro")) renderCapClock();
+}
+function pomoToggle() {
+  if (pomo.running) {
+    pomo.left = Math.max(0, (pomo.endAt - Date.now()) / 1000);
+    pomo.running = false; pomo.endAt = 0;
+  } else {
+    if (pomo.left <= 0) pomo.left = pomoTotal();
+    pomo.endAt = Date.now() + pomo.left * 1000;
+    pomo.running = true;
+  }
+  pomoRender(); renderCapClock();
+  invoke("dbg_ping", { tag: `pomo ${pomo.running ? "start" : "pause"} ${pomo.mode}` });
+}
+function pomoSetMode(mode, reset = false) {
+  if (!POMO_MODES[mode]) return;
+  pomo.mode = mode; pomo.running = false; pomo.endAt = 0;
+  if (reset || pomo.left > pomoTotal()) pomo.left = pomoTotal();
+  pomoRender(); renderCapClock();
+}
+function pomoFinish() {
+  pomo.running = false; pomo.endAt = 0;
+  const wasFocus = pomo.mode === "focus";
+  if (wasFocus) { pomo.done++; pomoSave(); }
+  chime("remind");
+  const msg = wasFocus ? "专注完成，休息一下" : "休息结束，继续专注";
+  ntInsert({ app: "番茄钟", title: msg, body: "", time: Date.now() }, false); // 不计未读红点
+  if (setOn("notifyPopup")) capsuleNotify("番茄钟", msg, { cls: "todo", bypassDnd: true });
+  if (setOn("pomodoroAuto")) pomoSetMode(wasFocus ? (pomo.done % 4 === 0 ? "long" : "short") : "focus", true);
+  else { pomo.left = pomoTotal(); pomoRender(); }
+  renderCapClock();
+  invoke("dbg_ping", { tag: "pomo finish " + msg });
+}
+$("pomoGo")?.addEventListener("click", pomoToggle);
+$("pomoReset")?.addEventListener("click", () => pomoSetMode(pomo.mode, true));
+document.querySelectorAll("#pomoSeg .pomo-tab").forEach((b) => b.addEventListener("click", () => pomoSetMode(b.dataset.mode, true)));
+setInterval(pomoTick, 250);
+pomoRender();
+
 /* ---------- 胶囊待机层内容（设置·待机显示：时间 / 日期 / 天气 / 灵动的眼睛）----------
    老曹 2026-12-23：默认什么都不显示（空胶囊只承担未读 / 隐私 / 播放指示）；
    设置里可按需开启 时间 / 日期 / 天气 / 灵动的眼睛（眼睛开启时独占待机层）。
    · 任一开启 → 胶囊回到「内容 + 图标组（带角点）」布局（移除 #capsule.capbare）；
-   · 全部关闭 → 空模式（#capsule.capbare）：左 = 应用图标 / 占用图标 / 封面，右 = 红点 / 橙点 / 音浪。
+   · 全部关闭 → 空模式（#capsule.capbare，85×30）：左 = 应用图标 / 占用图标 / 封面，右 = 6 柱音浪 + 红点 / 橙点。
    弹层/提醒/形变逻辑不变。 */
 const CAP_WEEK = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 let wxNow = null;   // { temp, code } ← loadWeather
 let capClockKey = "";
 let clockTimer = 0;
 const capOn = (k) => settings[k] === true; // 缺省 false：待机显示默认全关
-function capIdleOn() { return capOn("capTime") || capOn("capDate") || capOn("capWeather") || capOn("capEyes"); }
+function capIdleOn() { return capOn("capTime") || capOn("capDate") || capOn("capWeather") || capOn("capEyes") || (capOn("capPomodoro") && pomo.running) || (capOn("capNote") && notePinned()); }
 /* 灵动的眼睛（待机显示可选）：两只实心眼白 + 可移动瞳孔。
    瞳孔水平/垂直偏移由 --px / --py 驱动（CSS px 数值）：跟随全局光标 · 靠近睁大 · 18s 不动半闭打盹 */
 const CAP_EYES_HTML = `<span class="ct-eyes" aria-hidden="true"><span class="ct-eye"><span class="ct-pupil"></span></span><span class="ct-eye"><span class="ct-pupil"></span></span></span>`;
@@ -4114,6 +4827,7 @@ function syncCapSigs() {
   // 空模式下点阵显隐改变胶囊宽度 → 重报热区（非空模式点不显示，宽度由图标组角点表达）
   if (ch) { const capEl = $("capsule"); if (capEl && capEl.classList.contains("capbare")) syncCapsuleLayoutIfIdle(); }
 }
+let capBareLast = null;
 function renderCapClock() {
   const el = $("capTime");
   if (!el) return;
@@ -4125,10 +4839,20 @@ function renderCapClock() {
   const bare = !capIdleOn();
   const capEl = $("capsule");
   if (capEl) capEl.classList.toggle("capbare", bare);
-  let key = "bare", html = "";
+  if (capBareLast !== bare) { capBareLast = bare; renderCapIndicators(); } // 空模式↔待机内容：图标槽位上限变更需重排
+  let key = "bare", html = "", plainText = null;
   if (capOn("capEyes")) {
     html = CAP_EYES_HTML;
     key = "eyes";
+  } else if (capOn("capPomodoro") && pomo.running) {
+    const txt = pomoFmt((pomo.endAt - Date.now()) / 1000);
+    html = `<span class="ct-pomo">${txt}</span>`;
+    key = "pomo" + txt;
+  } else if (capOn("capNote") && notePinned()) {
+    const txt = notePinned().text.slice(0, 8);
+    html = `<span class="ct-note"></span>`;
+    key = "note" + txt;
+    plainText = txt;
   } else if (!bare) {
     const h = [], k = [];
     if (capOn("capTime")) { h.push(`<span class="ct-main ct-clock">${hh}:${mm}</span>`); k.push(`t${hh}${mm}`); }
@@ -4141,6 +4865,7 @@ function renderCapClock() {
   if (key === capClockKey) return;
   capClockKey = key;
   el.innerHTML = html;
+  if (plainText !== null && el.firstElementChild) el.firstElementChild.textContent = plainText;
   if (key === "eyes") { eyeCur.at = Date.now(); eyeKick(); } // 刚进眼睛态先精神，不立刻犯困
   syncCapIdleWidth();
 }
@@ -4175,6 +4900,7 @@ function boot() {
   tickClock();
   renderNotifs();
   initConfig();
+  schedPurgeIfNewDay(); // 历史日程仅保留 7 天（启动先清一遍）
   renderCal();
   renderSched();
   loadHolidays(calY);
@@ -4188,8 +4914,11 @@ function boot() {
   // 事件驱动（bt://devices push），不再轮询
   loadUsb();                         // U 盘：3s 轮询（插拔自动刷新；无变化不重建 DOM）
   setInterval(loadUsb, 3000);
-  invoke("media_status").then((s) => {  // 隐私占用：首拉一次当前态，之后靠 media://status 推送
-    if (s) { privState = { mic: false, cam: false, mic_app: "", cam_app: "", mic_icon: "", cam_icon: "", ...s }; renderCapIndicators(); }
+  invoke("media_status").then((s) => {  // 隐私占用：首拉一次当前态作为基线（不补发通知），之后靠 media://status 推送
+    if (!s) return;
+    privState = { mic: false, cam: false, mic_app: "", cam_app: "", mic_icon: "", cam_icon: "", ...s };
+    renderCapIndicators();
+    if (!privPrimed) privCommit(); // 仅登记当前占用，不产生「开始使用」通知
   }).catch(() => {});
   setInterval(loadWeather, 10 * 60 * 1000);
   setInterval(loadBattery, 2000);   // 电量实时：本机 2s（蓝牙设备量走事件推送，见上）
@@ -4206,7 +4935,7 @@ function boot() {
   // （屏幕零像素但 DOM 活着）。2.1s FRAMECHANGED 唤醒，6s 若仍丢则 1px 抖动兜底。
   setTimeout(() => invoke("force_repaint").catch(() => {}), 2100);
   setTimeout(() => { invoke("force_repaint").catch(() => {}); invoke("force_recompose").catch(() => {}); }, 6000);
-  window.addEventListener("resize", reportHot);
+  window.addEventListener("resize", () => { fitCapWave(); reportHot(); });
   // 面板内容高度变化时同步窗口尺寸（位置编辑器、日历日程、通知列表等）
   new ResizeObserver(() => syncPanelSize()).observe(panel);
   initSettings(); // 设置开关闸门就位（在所有事件处理器之后调用）
@@ -4231,6 +4960,7 @@ listenRaw("test://show-view", (ev) => {
   showView(+idx || 0);
 });
 
+setTimeout(holidayEggCheck, 1500); // 启动后检查今日节日彩蛋（按日去重）
 boot();
 
 /* 全局错误上报（诊断用） */
